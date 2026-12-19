@@ -1,613 +1,265 @@
-import db  from'../config/db.js';
-import bcrypt from 'bcryptjs';
+// controllers/userController.js
+import { query } from "../config/db.js";
+import asyncHandler from "../utils/asyncHandler.js";
+import AppError from "../utils/AppError.js";
+import { log } from "../services/auditService.js";
 
-// Helper: check whether a tenant belongs to a landlord
-const isTenantUnderLandlord = async (tenantId, landlordId) => {
-    const [rows] = await db.query(
-        `SELECT u.user_id
-         FROM users u
-         INNER JOIN leases l ON l.tenant_id = u.user_id
-         INNER JOIN units un ON un.unit_id = l.unit_id
-         INNER JOIN properties p ON p.property_id = un.property_id
-         WHERE u.user_id = ?
-           AND u.role = 'TENANT'
-           AND p.landlord_id = ?
-         LIMIT 1`,
-        [tenantId, landlordId]
+const PUBLIC_FIELDS = `
+  user_id      AS userId,
+  full_name    AS fullName,
+  email,
+  phone,
+  role,
+  account_status AS accountStatus,
+  landlord_id  AS landlordId,
+  created_at   AS createdAt,
+  updated_at   AS updatedAt
+`;
+
+/* -------------------------------------------------------------- */
+/* GET /api/v1/users                                              */
+/* Landlord: sees self + own tenants. Tenant: sees only self.     */
+/* -------------------------------------------------------------- */
+export const listUsers = asyncHandler(async (req, res) => {
+  const { role, status, search } = req.query;
+  const page = Math.max(1, parseInt(req.query.page || "1", 10));
+  const limit = Math.min(
+    100,
+    Math.max(1, parseInt(req.query.limit || "20", 10)),
+  );
+  const offset = (page - 1) * limit;
+
+  const where = ["deleted_at IS NULL"];
+  const params = [];
+
+  if (req.user.role === "LANDLORD") {
+    where.push("(user_id = ? OR (landlord_id = ? AND role = ?))");
+    params.push(req.user.userId, req.user.userId, "TENANT");
+  } else {
+    where.push("user_id = ?");
+    params.push(req.user.userId);
+  }
+
+  if (role) {
+    where.push("role = ?");
+    params.push(role);
+  }
+  if (status) {
+    where.push("account_status = ?");
+    params.push(status);
+  }
+  if (search) {
+    where.push("(full_name LIKE ? OR email LIKE ?)");
+    params.push(`%${search}%`, `%${search}%`);
+  }
+
+  const whereSql = `WHERE ${where.join(" AND ")}`;
+
+  const [rows] = await query(
+    `SELECT ${PUBLIC_FIELDS}
+       FROM users ${whereSql}
+       ORDER BY created_at DESC
+       LIMIT ? OFFSET ?`,
+    [...params, limit, offset],
+  );
+
+  const [{ total }] = await query(
+    `SELECT COUNT(*) AS total FROM users ${whereSql}`,
+    params,
+  );
+
+  res.json({
+    data: rows,
+    meta: {
+      page,
+      limit,
+      total: Number(total),
+      pages: Math.ceil(Number(total) / limit),
+    },
+  });
+});
+
+/* -------------------------------------------------------------- */
+/* GET /api/v1/users/:id                                          */
+/* Landlord: any user in their scope. Tenant: only self.          */
+/* -------------------------------------------------------------- */
+export const getUser = asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0)
+    throw new AppError(400, "Invalid user id");
+
+  if (req.user.role === "TENANT" && req.user.userId !== id) {
+    throw new AppError(403, "Forbidden");
+  }
+
+  const [user] = await query(
+    `SELECT ${PUBLIC_FIELDS} FROM users WHERE user_id = ? AND deleted_at IS NULL`,
+    [id],
+  );
+  if (!user) throw new AppError(404, "User not found");
+
+  // Landlord can only see tenants linked to them (or themselves)
+  if (
+    req.user.role === "LANDLORD" &&
+    user.userId !== req.user.userId &&
+    !(user.role === "TENANT" && user.landlordId === req.user.userId)
+  ) {
+    throw new AppError(403, "Forbidden");
+  }
+
+  // Attach current active lease (if any)
+  const [lease] = await query(
+    `SELECT l.lease_id AS leaseId,
+            l.start_date AS startDate,
+            l.end_date AS endDate,
+            l.monthly_rent AS monthlyRent,
+            l.lease_status AS leaseStatus,
+            u.unit_id AS unitId,
+            u.unit_number AS unitNumber,
+            u.unit_name AS unitName,
+            u.status AS unitStatus,
+            p.property_id AS propertyId,
+            p.property_name AS propertyName
+       FROM leases l
+       JOIN units u ON u.unit_id = l.unit_id
+       JOIN properties p ON p.property_id = u.property_id
+      WHERE l.tenant_id = ? AND l.lease_status = 'ACTIVE'
+      LIMIT 1`,
+    [id],
+  );
+
+  res.json({ data: { ...user, currentLease: lease || null } });
+});
+
+/* -------------------------------------------------------------- */
+/* PATCH /api/v1/users/:id                                        */
+/* Self OR landlord. Allowed fields: fullName, phone.             */
+/* -------------------------------------------------------------- */
+export const updateUser = asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0)
+    throw new AppError(400, "Invalid user id");
+
+  if (req.user.role === "TENANT" && req.user.userId !== id) {
+    throw new AppError(403, "Forbidden");
+  }
+
+  const { fullName, phone } = req.body;
+  const sets = [];
+  const params = [];
+
+  if (fullName !== undefined) {
+    if (typeof fullName !== "string" || fullName.trim().length < 2) {
+      throw new AppError(400, "fullName must be at least 2 characters");
+    }
+    sets.push("full_name = ?");
+    params.push(fullName.trim());
+  }
+  if (phone !== undefined) {
+    if (phone !== null && !/^\+?\d{9,15}$/.test(String(phone))) {
+      throw new AppError(400, "phone must be 9–15 digits, optional leading +");
+    }
+    sets.push("phone = ?");
+    params.push(phone);
+  }
+
+  if (!sets.length) throw new AppError(400, "No updatable fields provided");
+
+  params.push(id);
+  const [result] = await query(
+    `UPDATE users SET ${sets.join(", ")} WHERE user_id = ? AND deleted_at IS NULL`,
+    params,
+  );
+  if (result.affectedRows === 0) throw new AppError(404, "User not found");
+
+  const [updated] = await query(
+    `SELECT ${PUBLIC_FIELDS} FROM users WHERE user_id = ?`,
+    [id],
+  );
+
+  await log(
+    req.user.userId,
+    "UPDATE_USER",
+    "users",
+    id,
+    JSON.stringify({ fields: Object.keys(req.body) }),
+  );
+  res.json({ data: updated });
+});
+
+/* -------------------------------------------------------------- */
+/* PATCH /api/v1/users/:id/status    (LANDLORD only)              */
+/* -------------------------------------------------------------- */
+export const updateUserStatus = asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0)
+    throw new AppError(400, "Invalid user id");
+
+  const { accountStatus } = req.body;
+  if (!["ACTIVE", "INACTIVE"].includes(accountStatus)) {
+    throw new AppError(400, "accountStatus must be ACTIVE or INACTIVE");
+  }
+
+  // Don't allow landlord to deactivate a tenant with an active lease
+  if (accountStatus === "INACTIVE") {
+    const [activeLease] = await query(
+      `SELECT lease_id FROM leases WHERE tenant_id = ? AND lease_status = 'ACTIVE' LIMIT 1`,
+      [id],
     );
-
-    return rows.length > 0;
-};
-
-
-// ========================================
-// 1. CREATE USER (LANDLORD ONLY)
-// ========================================
-
-export const createUser = async (req, res) => {
-    console.log('body', req.body);
-    console.log('params', req.params);
-    try {
-        const { full_name, email, phone, password } = req.body;
-
-        // Only landlords can create tenant accounts
-        if (req.body.role == 'LANDLORD') {
-            return res.status(403).json({
-                message: 'Only landlords can create tenant accounts'
-            });
-        }
-
-        if (!full_name || !email || !password) {
-            return res.status(400).json({
-                message: 'Full name, email and password are required'
-            });
-        }
-
-        if (password.length < 8) {
-            return res.status(400).json({
-                message: 'Password must be at least 8 characters'
-            });
-        }
-
-        const [existingUser] = await db.query(
-            'SELECT user_id FROM users WHERE email = ?',
-            [email]
-        );
-
-        if (existingUser.length > 0) {
-            return res.status(409).json({
-                message: 'Email already exists'
-            });
-        }
-
-        const password_hash = await bcrypt.hash(password, 12);
-
-        const [result] = await db.query(
-            `INSERT INTO users
-             (full_name, email, phone, password_hash, role)
-             VALUES (?, ?, ?, ?, 'TENANT')`,
-            [full_name, email, phone || null, password_hash]
-        );
-
-        return res.status(201).json({
-            message: 'Tenant account created successfully',
-            user: {
-                user_id: result.insertId,
-                full_name,
-                email,
-                phone: phone || null,
-                role: 'TENANT',
-                account_status: 'ACTIVE'
-            },
-            note: 'The tenant will appear under your managed tenants after being connected to one of your properties through a lease.'
-        });
-
-    } catch (error) {
-        console.error('Create user error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to create user'
-        });
+    if (activeLease) {
+      throw new AppError(
+        409,
+        "Cannot deactivate tenant with an active lease",
+        "ACTIVE_LEASE_EXISTS",
+      );
     }
-};
-
-
-// ========================================
-// 2. GET ALL USERS (LANDLORD ONLY)
-// ========================================
-
-export const getAllUsers = async (req, res) => {
-    console.log('query', req.query);
-    try {
-        if (req.query.role !== 'LANDLORD') {
-            return res.status(403).json({
-                message: 'Only landlords can fetch tenants'
-            });
-        }
-
-        const landlordId = req.query.user_id;
-
-        const [users] = await db.query(
-            `SELECT DISTINCT
-                u.user_id,
-                u.full_name,
-                u.email,
-                u.phone,
-                u.role,
-                u.account_status,
-                u.created_at
-             FROM users u
-             INNER JOIN leases l ON l.tenant_id = u.user_id
-             INNER JOIN units un ON un.unit_id = l.unit_id
-             INNER JOIN properties p ON p.property_id = un.property_id
-             WHERE p.landlord_id = ?
-               AND u.role = 'TENANT'
-             ORDER BY u.created_at DESC`,
-            [landlordId]
-        );
-
-        return res.status(200).json({
-            message: 'Your tenants retrieved successfully',
-            total: users.length,
-            users
-        });
-
-    } catch (error) {
-        console.error('Get all users error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to retrieve tenants'
-        });
-    }
-};
-
-
-// ========================================
-// 3. GET SINGLE USER
-// LANDLORD: Own profile or managed tenant
-// TENANT: Own profile only
-// ========================================
-
-export const getUserById = async (req, res) => {
-    console.log('user',req.user)
-    try {
-        const requestedId = Number(req.params.id);
-        const loggedInUserId = req.params.user_id;
-        const role = req.user.role;
-
-        if (!Number.isInteger(requestedId) || requestedId < 1) {
-            return res.status(400).json({
-                message: 'Invalid user ID'
-            });
-        }
-
-        // Tenants can only access their own account
-        if (role === 'TENANT' && requestedId !== loggedInUserId) {
-            return res.status(403).json({
-                message: 'You can only access your own profile'
-            });
-        }
-
-        // Landlords can access their own profile
-        // or tenants under their properties
-        if (role === 'LANDLORD' && requestedId !== loggedInUserId) {
-            const allowed = await isTenantUnderLandlord(
-                requestedId,
-                loggedInUserId
-            );
-
-            if (!allowed) {
-                return res.status(403).json({
-                    message: 'This tenant does not belong to your properties'
-                });
-            }
-        }
-
-        const [users] = await db.query(
-            `SELECT
-                user_id,
-                full_name,
-                email,
-                phone,
-                role,
-                account_status,
-                created_at
-             FROM users
-             WHERE user_id = ?`,
-            [requestedId]
-        );
-
-        if (users.length === 0) {
-            return res.status(404).json({
-                message: 'User not found'
-            });
-        }
-
-        return res.status(200).json({
-            message: 'User retrieved successfully',
-            user: users[0]
-        });
-
-    } catch (error) {
-        console.error('Get user error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to retrieve user'
-        });
-    }
-};
-
-
-// ========================================
-// 4. GET MY PROFILE
-// TENANT: Own details + landlord details
-// LANDLORD: Own details
-// ========================================
-
-export const getMyProfile = async (req, res) => {
-    console.log('user',req.user)
-    try {
-        const userId = req.params?.user_id;
-
-        if (req.params?.role === 'TENANT') {
-            const [users] = await db.query(
-                `SELECT
-                    tenant.user_id,
-                    tenant.full_name,
-                    tenant.email,
-                    tenant.phone,
-                    tenant.role,
-                    tenant.account_status,
-                    tenant.created_at,
-
-                    landlord.user_id AS landlord_id,
-                    landlord.full_name AS landlord_name,
-                    landlord.email AS landlord_email,
-                    landlord.phone AS landlord_phone
-
-                 FROM users tenant
-
-                 LEFT JOIN leases l
-                    ON l.tenant_id = tenant.user_id
-
-                 LEFT JOIN units un
-                    ON un.unit_id = l.unit_id
-
-                 LEFT JOIN properties p
-                    ON p.property_id = un.property_id
-
-                 LEFT JOIN users landlord
-                    ON landlord.user_id = p.landlord_id
-                    AND landlord.role = 'LANDLORD'
-
-                 WHERE tenant.user_id = ?
-
-                 ORDER BY l.lease_id DESC
-                 LIMIT 1`,
-                [userId]
-            );
-
-            if (users.length === 0) {
-                return res.status(404).json({
-                    message: 'User not found'
-                });
-            }
-
-            const profile = users[0];
-
-            const landlord = profile.landlord_id ? {
-                user_id: profile.landlord_id,
-                full_name: profile.landlord_name,
-                email: profile.landlord_email,
-                phone: profile.landlord_phone
-            } : null;
-
-            return res.status(200).json({
-                message: 'Tenant profile retrieved successfully',
-                user: {
-                    user_id: profile.user_id,
-                    full_name: profile.full_name,
-                    email: profile.email,
-                    phone: profile.phone,
-                    role: profile.role,
-                    account_status: profile.account_status,
-                    created_at: profile.created_at
-                },
-                landlord
-            });
-        }
-
-        if (req.params?.role === 'LANDLORD') {
-            const [users] = await db.query(
-                `SELECT
-                    user_id,
-                    full_name,
-                    email,
-                    phone,
-                    role,
-                    account_status,
-                    created_at
-                 FROM users
-                 WHERE user_id = ?`,
-                [userId]
-            );
-
-            if (users.length === 0) {
-                return res.status(404).json({
-                    message: 'User not found'
-                });
-            }
-
-            return res.status(200).json({
-                message: 'Landlord profile retrieved successfully',
-                user: users[0]
-            });
-        }
-
-        return res.status(403).json({
-            message: 'Invalid user role'
-        });
-
-    } catch (error) {
-        console.error('Get profile error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to retrieve profile'
-        });
-    }
-};
-
-
-// ========================================
-// 5. UPDATE USER
-// LANDLORD: Own profile or managed tenant
-// TENANT: Own profile only
-// ========================================
-
-export const updateUser = async (req, res) => {
-    try {
-        const requestedId = Number(req.params.id);
-        const loggedInUserId = req.user.user_id;
-        const role = req.user.role;
-
-        const { full_name, email, phone, password } = req.body;
-
-        if (!Number.isInteger(requestedId) || requestedId < 1) {
-            return res.status(400).json({
-                message: 'Invalid user ID'
-            });
-        }
-
-        // Tenants can only update themselves
-        if (role === 'TENANT' && requestedId !== loggedInUserId) {
-            return res.status(403).json({
-                message: 'You can only update your own profile'
-            });
-        }
-
-        // Landlords can update themselves or their tenants
-        if (role === 'LANDLORD' && requestedId !== loggedInUserId) {
-            const allowed = await isTenantUnderLandlord(
-                requestedId,
-                loggedInUserId
-            );
-
-            if (!allowed) {
-                return res.status(403).json({
-                    message: 'You cannot update this user'
-                });
-            }
-        }
-
-        if (role !== 'LANDLORD' && role !== 'TENANT') {
-            return res.status(403).json({
-                message: 'Unauthorized role'
-            });
-        }
-
-        const [existing] = await db.query(
-            'SELECT user_id FROM users WHERE user_id = ?',
-            [requestedId]
-        );
-
-        if (existing.length === 0) {
-            return res.status(404).json({
-                message: 'User not found'
-            });
-        }
-
-        const updates = [];
-        const values = [];
-
-        if (full_name !== undefined) {
-            if (!full_name.trim()) {
-                return res.status(400).json({
-                    message: 'Full name cannot be empty'
-                });
-            }
-
-            updates.push('full_name = ?');
-            values.push(full_name.trim());
-        }
-
-        if (email !== undefined) {
-            if (!email.trim()) {
-                return res.status(400).json({
-                    message: 'Email cannot be empty'
-                });
-            }
-
-            const [emailCheck] = await db.query(
-                `SELECT user_id FROM users
-                 WHERE email = ? AND user_id != ?`,
-                [email, requestedId]
-            );
-
-            if (emailCheck.length > 0) {
-                return res.status(409).json({
-                    message: 'Email already belongs to another user'
-                });
-            }
-
-            updates.push('email = ?');
-            values.push(email.trim());
-        }
-
-        if (phone !== undefined) {
-            updates.push('phone = ?');
-            values.push(phone || null);
-        }
-
-        if (password !== undefined) {
-            if (password.length < 8) {
-                return res.status(400).json({
-                    message: 'Password must be at least 8 characters'
-                });
-            }
-
-            const password_hash = await bcrypt.hash(password, 12);
-
-            updates.push('password_hash = ?');
-            values.push(password_hash);
-        }
-
-        // Do not allow role or account_status changes through this endpoint
-        if (updates.length === 0) {
-            return res.status(400).json({
-                message: 'No valid fields provided for update'
-            });
-        }
-
-        values.push(requestedId);
-
-        await db.query(
-            `UPDATE users SET ${updates.join(', ')}
-             WHERE user_id = ?`,
-            values
-        );
-
-        return res.status(200).json({
-            message: 'User updated successfully'
-        });
-
-    } catch (error) {
-        console.error('Update user error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to update user'
-        });
-    }
-};
-
-
-// ========================================
-// 6. DELETE USER (LANDLORD ONLY)
-// Soft delete: Set account_status to INACTIVE
-// ========================================
-
-export const deleteUser = async (req, res) => {
-    try {
-        if (req.user.role !== 'LANDLORD') {
-            return res.status(403).json({
-                message: 'Only landlords can deactivate tenant accounts'
-            });
-        }
-
-        const requestedId = Number(req.params.id);
-        const landlordId = req.user.user_id;
-
-        if (!Number.isInteger(requestedId) || requestedId < 1) {
-            return res.status(400).json({
-                message: 'Invalid user ID'
-            });
-        }
-
-        if (requestedId === landlordId) {
-            return res.status(400).json({
-                message: 'You cannot deactivate your own account here'
-            });
-        }
-
-        const allowed = await isTenantUnderLandlord(
-            requestedId,
-            landlordId
-        );
-
-        if (!allowed) {
-            return res.status(403).json({
-                message: 'You cannot deactivate this tenant'
-            });
-        }
-
-        await db.query(
-            `UPDATE users
-             SET account_status = 'INACTIVE'
-             WHERE user_id = ?
-               AND role = 'TENANT'`,
-            [requestedId]
-        );
-
-        return res.status(200).json({
-            message: 'Tenant account deactivated successfully'
-        });
-
-    } catch (error) {
-        console.error('Delete user error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to deactivate user'
-        });
-    }
-};
-
-// ========================================
-// CREATE LANDLORD
-// Public registration
-// ========================================
-
-export const createLandlord = async (req, res) => {
-    console.log('body', req.body);
-    try {
-        const { full_name, email, phone, password } = req.body;
-
-        // Validate required fields
-        if (!full_name || !email || !password) {
-            return res.status(400).json({
-                message: 'Full name, email and password are required'
-            });
-        }
-
-        if (password.length < 8) {
-            return res.status(400).json({
-                message: 'Password must be at least 8 characters'
-            });
-        }
-
-        // Check if email already exists
-        const [existingUser] = await db.query(
-            'SELECT user_id FROM users WHERE email = ?',
-            [email.trim()]
-        );
-
-        if (existingUser.length > 0) {
-            return res.status(409).json({
-                message: 'Email already registered'
-            });
-        }
-
-        // Hash password
-        const password_hash = await bcrypt.hash(password, 12);
-        const role = 'LANDLORD'; // Set role to LANDLORD for this endpoint
-        // Create landlord account
-        const [result] = await db.query(
-            `INSERT INTO users
-                (full_name, email, phone, password_hash, role, account_status)
-             VALUES (?, ?, ?, ?, ?, 'ACTIVE')`,
-            [
-                full_name.trim(),
-                email.trim().toLowerCase(),
-                phone || null,
-                password_hash,role
-            ]
-        );
-
-        return res.status(201).json({
-            message: 'Landlord account created successfully',
-            user: {
-                user_id: result.insertId,
-                full_name: full_name.trim(),
-                email: email.trim().toLowerCase(),
-                phone: phone || null,
-                role: 'LANDLORD',
-                account_status: 'ACTIVE'
-            }
-        });
-
-    } catch (error) {
-        console.error('Create landlord error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to create landlord account'
-        });
-    }
-};
+  }
+
+  const [result] = await query(
+    `UPDATE users SET account_status = ? WHERE user_id = ? AND deleted_at IS NULL`,
+    [accountStatus, id],
+  );
+  if (result.affectedRows === 0) throw new AppError(404, "User not found");
+
+  await log(
+    req.user.userId,
+    "UPDATE_USER_STATUS",
+    "users",
+    id,
+    JSON.stringify({ accountStatus }),
+  );
+  res.json({ data: { userId: id, accountStatus } });
+});
+
+/* -------------------------------------------------------------- */
+/* DELETE /api/v1/users/:id          (LANDLORD only, soft delete) */
+/* -------------------------------------------------------------- */
+export const deleteUser = asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0)
+    throw new AppError(400, "Invalid user id");
+
+  if (id === req.user.userId) throw new AppError(400, "Cannot delete yourself");
+
+  const [activeLease] = await query(
+    `SELECT lease_id FROM leases WHERE tenant_id = ? AND lease_status = 'ACTIVE' LIMIT 1`,
+    [id],
+  );
+  if (activeLease) {
+    throw new AppError(
+      409,
+      "Cannot delete user with an active lease",
+      "ACTIVE_LEASE_EXISTS",
+    );
+  }
+
+  const [result] = await query(
+    `UPDATE users SET deleted_at = NOW(), account_status = 'INACTIVE'
+      WHERE user_id = ? AND deleted_at IS NULL`,
+    [id],
+  );
+  if (result.affectedRows === 0) throw new AppError(404, "User not found");
+
+  await log(req.user.userId, "DELETE_USER", "users", id, null);
+  res.status(204).send();
+});

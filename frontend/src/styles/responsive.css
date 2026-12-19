@@ -1,0 +1,87 @@
+@media (max-width: 1100px) {
+  .public-nav nav { gap: 17px; }
+  .about__grid { gap: 50px; }
+  .feature-grid { grid-template-columns: repeat(2,1fr); }
+  .stats-grid { grid-template-columns: repeat(2,1fr); }
+  .stats-grid--four { grid-template-columns: repeat(2,1fr); }
+  .dashboard-panels { grid-template-columns: 1fr; }
+  .login-page { grid-template-columns: .9fr 1.1fr; }
+  .login-visual { padding-inline: 4vw; }
+}
+
+@media (max-width: 860px) {
+  .container { width: min(100% - 32px, 700px); }
+  .section { padding: 78px 0; }
+  .public-nav { height: 68px; }
+  .public-nav__toggle { display: block; }
+  .public-nav nav { display: none; position: absolute; top: 68px; left: 0; right: 0; padding: 20px 24px 25px; background: white; border-bottom: 1px solid var(--slate-200); box-shadow: var(--shadow); flex-direction: column; align-items: stretch; gap: 5px; }
+  .public-nav nav.is-open { display: flex; }
+  .public-nav nav a { padding: 11px; }
+  .public-nav .nav-login { border-left: 0; border-top: 1px solid var(--slate-200); padding-left: 11px; margin-top: 6px; padding-top: 16px; }
+  .hero { min-height: 690px; padding-top: 68px; background-position: 65% center; }
+  .hero__overlay { background: rgba(4,35,19,.78); }
+  .hero h1 { font-size: clamp(40px, 10vw, 60px); }
+  .about__grid, .contact__grid { grid-template-columns: 1fr; gap: 50px; }
+  .about__visual { max-width: 620px; }
+  .about__note { right: 20px; }
+  .steps__grid { grid-template-columns: 1fr; }
+  .footer__grid { grid-template-columns: 1.6fr 1fr 1fr; }
+  .footer__grid > div:last-child { grid-column: 2/4; }
+  .login-page { grid-template-columns: 1fr; }
+  .login-visual { display: none; }
+  .login-panel { min-height: 100vh; }
+  .login-brand-mobile { display: block; margin-bottom: 40px; }
+  .login-back { margin-bottom: 30px; }
+  .sidebar { transform: translateX(-100%); transition: transform .24s ease; box-shadow: var(--shadow); }
+  .sidebar.is-open { transform: translateX(0); }
+  .sidebar-scrim { display: block; position: fixed; inset: 0; z-index: 30; border: 0; background: rgba(15,23,42,.45); }
+  .dashboard-main { padding-left: 0; }
+  .dash-header__menu { display: grid; }
+  .detail-grid { grid-template-columns: repeat(2,1fr); }
+}
+
+@media (max-width: 600px) {
+  .container { width: min(100% - 24px, 520px); }
+  .section { padding: 65px 0; }
+  .hero { min-height: 720px; }
+  .hero h1 { font-size: 40px; }
+  .hero__content > p { font-size: 15px; }
+  .hero__actions { flex-direction: column; align-items: stretch; }
+  .hero__trust { flex-wrap: wrap; gap: 12px 18px; margin-top: 30px; }
+  .about__visual img { height: 340px; }
+  .about__note { position: relative; right: auto; bottom: auto; max-width: none; margin: -35px 15px 0; }
+  .feature-grid { grid-template-columns: 1fr; }
+  .feature-card { min-height: 245px; }
+  .form-row { grid-template-columns: 1fr; }
+  .contact-form { padding: 22px; }
+  .footer__grid { grid-template-columns: 1fr 1fr; gap: 35px; }
+  .footer__grid > div:first-child { grid-column: 1/-1; }
+  .footer__grid > div:last-child { grid-column: auto; }
+  .footer__bottom { flex-direction: column; gap: 8px; }
+  .login-panel { padding: 32px 20px; }
+  .login-panel h2 { font-size: 30px; }
+  .dash-header { height: 68px; padding: 0 15px; }
+  .dash-header__eyebrow { display: none; }
+  .dash-header h1 { font-size: 16px; }
+  .profile-trigger > span:nth-child(2), .profile-trigger > span:last-child { display: none; }
+  .notification-button { display: none; }
+  .dashboard-content { padding: 23px 14px 40px; }
+  .page-intro { align-items: flex-start; }
+  .page-intro .button { min-height: 40px; padding-inline: 12px; font-size: 12px; }
+  .page-intro h2 { font-size: 21px; }
+  .date-chip { display: none; }
+  .stats-grid, .stats-grid--four { grid-template-columns: 1fr; }
+  .stat-card { min-height: 112px; padding: 18px; }
+  .data-card__toolbar { flex-wrap: wrap; }
+  .search { width: 100%; }
+  .select-filter { width: calc(100% - 90px); }
+  .profile-card { padding: 19px; }
+  .profile-card__top { align-items: flex-start; flex-wrap: wrap; }
+  .profile-card__top .button { margin-left: 0; width: 100%; }
+  .profile-card dl, .detail-grid { grid-template-columns: 1fr; }
+  .detail-card__hero { align-items: flex-start; padding: 23px; flex-wrap: wrap; }
+  .detail-card__hero > div { min-width: calc(100% - 82px); }
+  .detail-grid { padding-inline: 23px; }
+  .tenancy-summary dl { gap: 20px; }
+  .payment-callout { align-items: flex-start; flex-direction: column; gap: 18px; }
+}

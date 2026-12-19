@@ -1,27 +1,36 @@
-import mysql from 'mysql2/promise';
-import dotenv from 'dotenv';
-dotenv.config();
-const rentalDb = mysql.createPool({
-    host: process.env.DB_HOST,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    database: process.env.DB_NAME,
-    port: process.env.DB_PORT || 3306,
+// config/db.js
+import mysql from "mysql2/promise";
 
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0
+export const pool = mysql.createPool({
+  host: process.env.DB_HOST,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
+  dateStrings: true,
 });
 
 // Test database connection
-(async () => {
-    try {
-        const connection = await rentalDb.getConnection();
-        console.log('MySQL Database connected successfully!');
-        connection.release();
-    } catch (error) {
-        console.error('MySQL connection failed:', error.message);
-    }
-})();
+async function connectDB() {
+  try {
+    const connection = await pool.getConnection();
+    console.log("✅ MySQL Database connected successfully!");
+    connection.release();
+  } catch (error) {
+    console.error("❌ MySQL Database connection failed:", error.message);
+    process.exit(1);
+  }
+}
+connectDB();
 
-export default rentalDb;
+// Reusable query function.
+// Returns [result, fields] — the standard mysql2/promise tuple.
+//   SELECT            → const [rows] = await query(...)     (rows = array of rows)
+//   INSERT/UPDATE/DELETE → const [result] = await query(...) (result = { insertId, affectedRows, ... })
+export async function query(sql, params = []) {
+  const [result, fields] = await pool.execute(sql, params);
+  return [result, fields];
+}
+
+export default pool;

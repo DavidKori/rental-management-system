@@ -1,0 +1,3 @@
+import ManagementPage from '../ManagementPage.jsx'
+import { maintenance } from '../../data/mockData.js'
+export default function TenantMaintenance(){return <ManagementPage title="Maintenance Requests" description="Report an issue in your unit and follow its progress." rows={[maintenance[0]]} actionLabel="Submit request" modalTitle="New maintenance request" formFields={['Property / unit: Bahari Heights · B-12','Issue description']} filters={['Submitted','In Progress','Completed','Rejected']} columns={[{key:'id',label:'Request ID'},{key:'issue',label:'Issue description'},{key:'date',label:'Submitted'},{key:'priority',label:'Priority'},{key:'status',label:'Status'},{key:'action',label:'Action'}]}/>}
