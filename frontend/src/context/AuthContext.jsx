@@ -53,6 +53,19 @@ export function AuthProvider({ children }) {
     return authenticatedUser;
   };
 
+  const acceptInvite = async ({ token, password }) => {
+    const result = await authService.acceptInvite({ token, password });
+    const authenticatedUser = result.user || result.data?.user;
+    const accessToken = result.token || result.data?.token;
+    if (!authenticatedUser?.role || !accessToken) {
+      throw new Error("The server returned an incomplete invite response.");
+    }
+    localStorage.setItem("kcrpms_token", accessToken);
+    localStorage.setItem("kcrpms_user", JSON.stringify(authenticatedUser));
+    setUser(authenticatedUser);
+    return authenticatedUser;
+  };
+
   const startPreview = (role) => {
     const previewUser =
       role === "LANDLORD"
@@ -84,7 +97,7 @@ export function AuthProvider({ children }) {
   };
 
   const value = useMemo(
-    () => ({ user, login, signup, logout, startPreview }),
+    () => ({ user, login, signup, acceptInvite, logout, startPreview }),
     [user],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

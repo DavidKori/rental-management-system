@@ -20,6 +20,7 @@ import TenantPayments from "../pages/tenant/TenantPayments.jsx";
 import PaymentHistory from "../pages/tenant/PaymentHistory.jsx";
 import TenantMaintenance from "../pages/tenant/TenantMaintenance.jsx";
 import TenantProfile from "../pages/tenant/TenantProfile.jsx";
+import AcceptInvitePage from "../pages/AcceptInvitePage.jsx";
 
 export default function AppRoutes() {
   return (
@@ -27,6 +28,7 @@ export default function AppRoutes() {
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/signup" element={<SignupPage />} /> {/* ← NEW */}
+      <Route path="/accept-invite" element={<AcceptInvitePage />} />
       <Route element={<ProtectedRoute role="LANDLORD" />}>
         <Route element={<DashboardProvider />}>
           <Route path="/landlord/dashboard" element={<LandlordDashboard />} />

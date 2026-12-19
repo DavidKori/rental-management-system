@@ -28,7 +28,7 @@ export const getDashboard = asyncHandler(async (req, res) => {
 /* ================================================================ */
 async function landlordDashboard(landlordId) {
   // 1. Unit counts by status — scoped to this landlord's properties
-  const unitRows = await query(
+  const [unitRows] = await query(
     `SELECT u.status, COUNT(*) AS c
        FROM units u
        JOIN properties p ON p.property_id = u.property_id
@@ -43,7 +43,7 @@ async function landlordDashboard(landlordId) {
   }
 
   // 2. Rent collected this month + outstanding across all active leases
-  const [money] = await query(
+  const [[money]] = await query(
     `SELECT
        COALESCE(SUM(p.amount), 0)                                    AS collectedThisMonth,
        (SELECT COALESCE(SUM(rc.amount), 0)
@@ -76,7 +76,7 @@ async function landlordDashboard(landlordId) {
   );
 
   // 3. People
-  const [people] = await query(
+  const [[people]] = await query(
     `SELECT
        (SELECT COUNT(DISTINCT l.tenant_id)
           FROM leases l
@@ -92,7 +92,7 @@ async function landlordDashboard(landlordId) {
   );
 
   // 4. Maintenance summary
-  const maintRows = await query(
+  const [maintRows] = await query(
     `SELECT mr.status, COUNT(*) AS c
        FROM maintenance_requests mr
        JOIN units u ON u.unit_id = mr.unit_id
@@ -116,7 +116,7 @@ async function landlordDashboard(landlordId) {
   }
 
   // 5. Deposits held vs required (active leases only)
-  const [deposits] = await query(
+  const [[deposits]] = await query(
     `SELECT
        COALESCE(SUM(sd.required_amount), 0) AS required,
        COALESCE(SUM(recv.received), 0)      AS received
@@ -139,7 +139,7 @@ async function landlordDashboard(landlordId) {
   );
 
   // 6. Recent activity (last 5 payments, last 5 tenancy requests)
-  const recentPayments = await query(
+  const [recentPayments] = await query(
     `SELECT p.payment_id AS paymentId, p.amount, p.payment_method AS method,
             p.payment_date AS paidAt, u.full_name AS tenantName,
             un.unit_number AS unitNumber
@@ -153,7 +153,7 @@ async function landlordDashboard(landlordId) {
     [landlordId],
   );
 
-  const recentRequests = await query(
+  const [recentRequests] = await query(
     `SELECT tr.request_id AS requestId, tr.requested_start_date AS requestedStart,
             tr.request_status AS status, tr.created_at AS createdAt,
             u.full_name AS tenantName, un.unit_number AS unitNumber
@@ -194,7 +194,7 @@ async function landlordDashboard(landlordId) {
 /* ================================================================ */
 async function tenantDashboard(tenantId) {
   // 1. Active lease + unit + property (null if no lease)
-  const [lease] = await query(
+  const [[lease]] = await query(
     `SELECT l.lease_id AS leaseId, l.start_date AS startDate, l.end_date AS endDate,
             l.monthly_rent AS monthlyRent, l.lease_status AS leaseStatus,
             un.unit_id AS unitId, un.unit_number AS unitNumber,
@@ -224,7 +224,7 @@ async function tenantDashboard(tenantId) {
   }
 
   // 2. Paid this month + last payment
-  const [paid] = await query(
+  const [[paid]] = await query(
     `SELECT COALESCE(SUM(p.amount), 0) AS paidThisMonth
        FROM payments p
       WHERE p.lease_id = ? AND p.status = 'CONFIRMED'
@@ -232,7 +232,7 @@ async function tenantDashboard(tenantId) {
     [lease.leaseId],
   );
 
-  const [lastPayment] = await query(
+  const [[lastPayment]] = await query(
     `SELECT payment_id AS paymentId, amount, payment_method AS method,
             transaction_reference AS reference, payment_date AS paidAt
        FROM payments
@@ -242,7 +242,7 @@ async function tenantDashboard(tenantId) {
   );
 
   // 3. Outstanding charges (unpaid / partially paid), oldest first
-  const charges = await query(
+  const [charges] = await query(
     `SELECT rc.charge_id AS chargeId, rc.period_start AS periodStart,
             rc.period_end AS periodEnd, rc.due_date AS dueDate,
             rc.amount AS amount,
@@ -260,7 +260,7 @@ async function tenantDashboard(tenantId) {
   const outstanding = charges.reduce((s, c) => s + Number(c.balance), 0);
 
   // 4. Deposit status
-  const [deposit] = await query(
+  const [[deposit]] = await query(
     `SELECT sd.deposit_id AS depositId, sd.required_amount AS required,
             COALESCE(SUM(dt.amount), 0) AS received
        FROM security_deposits sd
@@ -273,14 +273,14 @@ async function tenantDashboard(tenantId) {
   );
 
   // 5. My open maintenance
-  const [maintOpen] = await query(
+  const [[maintOpen]] = await query(
     `SELECT COUNT(*) AS open
        FROM maintenance_requests
       WHERE tenant_id = ? AND status IN ('SUBMITTED','IN_PROGRESS')`,
     [tenantId],
   );
 
-  const maintenanceItems = await query(
+  const [maintenanceItems] = await query(
     `SELECT maintenance_id AS maintenanceId, title, priority, status, submitted_at AS submittedAt
        FROM maintenance_requests
       WHERE tenant_id = ?
@@ -289,12 +289,12 @@ async function tenantDashboard(tenantId) {
   );
 
   // 6. Recent notifications
-  const [unread] = await query(
+  const [[unread]] = await query(
     `SELECT COUNT(*) AS unread FROM notifications WHERE user_id = ? AND is_read = 0`,
     [tenantId],
   );
 
-  const recentNotifs = await query(
+  const [recentNotifs] = await query(
     `SELECT notification_id AS notificationId, type, title, message,
             is_read AS isRead, created_at AS createdAt
        FROM notifications

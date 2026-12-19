@@ -153,16 +153,12 @@ export default function LoginPage() {
               )}
             </button>
           </form>
-          <div className="preview-access">
-            <span>Preview the interface</span>
-            <p>Use sample data without connecting to the backend.</p>
-            <div>
-              <button onClick={() => preview("LANDLORD")}>Landlord demo</button>
-              <button onClick={() => preview("TENANT")}>Tenant demo</button>
-            </div>
-          </div>
+
           <small className="login-help">
-            New here? <Link to="/signup">Create a landlord account</Link>
+            New here?{" "}
+            <Link to="/signup" className="loginHelp">
+              Create a landlord account
+            </Link>
           </small>
           <small className="login-help">
             Need help? Contact your KCRPMS administrator.

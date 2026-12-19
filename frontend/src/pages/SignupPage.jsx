@@ -7,6 +7,9 @@ import Logo from "../components/Logo.jsx";
 import LoadingIndicator from "../components/LoadingIndicator.jsx";
 import heroImage from "../assets/images/kilifi-apartments.png";
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_RE = /^\+?\d{9,15}$/;
+
 export default function SignupPage() {
   const [form, setForm] = useState({
     fullName: "",
@@ -17,21 +20,21 @@ export default function SignupPage() {
   });
   const [errors, setErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
   const { signup } = useAuth();
   const navigate = useNavigate();
 
   const validate = () => {
     const next = {};
-    if (!form.fullName.trim() || form.fullName.trim().length < 2)
-      next.fullName = "Enter your full name.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email))
-      next.email = "Enter a valid email address.";
-    if (form.phone && !/^\+?\d{9,15}$/.test(form.phone))
+    if (!form.fullName || form.fullName.trim().length < 2)
+      next.fullName = "Full name must be at least 2 characters.";
+    if (!EMAIL_RE.test(form.email)) next.email = "Enter a valid email address.";
+    if (form.phone && !PHONE_RE.test(form.phone.trim()))
       next.phone = "Phone must be 9–15 digits, optional leading +.";
     if (!form.password || form.password.length < 6)
       next.password = "Password must be at least 6 characters.";
-    if (form.password !== form.confirmPassword)
+    if (form.confirmPassword !== form.password)
       next.confirmPassword = "Passwords do not match.";
     setErrors(next);
     return !Object.keys(next).length;
@@ -50,12 +53,19 @@ export default function SignupPage() {
         password: form.password,
         role: "LANDLORD",
       });
-      navigate(
-        user.role === "LANDLORD" ? "/landlord/dashboard" : "/tenant/dashboard",
-        { replace: true },
-      );
+      navigate("/landlord/dashboard", { replace: true });
     } catch (error) {
-      setErrors({ form: error.message });
+      let message = error.message || "The request could not be completed.";
+      let fieldErrors = {};
+      if (error.status === 409) {
+        message = "That email is already registered. Try signing in instead.";
+        fieldErrors.email = message;
+      } else if (error.status === 403) {
+        message = "Public signup is for landlords only.";
+      } else if (error.status === 400 && error.data?.message) {
+        message = error.data.message;
+      }
+      setErrors({ ...fieldErrors, form: message });
     } finally {
       setLoading(false);
     }
@@ -76,53 +86,51 @@ export default function SignupPage() {
             <i />
             Join KCRPMS
           </span>
-          <h1>Set up your landlord account in minutes.</h1>
+          <h1>Run your rentals with clarity from day one.</h1>
           <p>
-            Create properties, add tenants, track leases and payments — all in
-            one organized workspace.
+            Create a landlord account to manage properties, tenants, leases, and
+            rent — all in one dependable place.
           </p>
           <div>
             <span>
               <Icon name="check" />
-              Free landlord registration
+              Free landlord account
             </span>
             <span>
               <Icon name="check" />
-              Invite your own tenants
+              Secure role-based access
             </span>
           </div>
         </div>
-        <small>Tenants are invited by their landlord — no self signup.</small>
+        <small>Serving rental communities across Kilifi County</small>
       </section>
 
       <section className="login-panel">
         <div className="login-panel__inner">
-          <Link className="login-back" to="/login">
-            <span>←</span> Back to login
+          <Link className="login-back" to="/">
+            <span>←</span> Back to home
           </Link>
           <div className="login-brand-mobile">
             <Logo />
           </div>
           <span className="eyebrow">
             <i />
-            Landlord signup
+            Create account
           </span>
-          <h2>Create your account</h2>
-          <p>Public signup is for landlords only.</p>
-
+          <h2>Create your landlord account</h2>
+          <p>Start managing your rentals in a few minutes.</p>
           <form onSubmit={submit} noValidate>
             {errors.form && (
               <div className="form-error" role="alert">
                 {errors.form}
               </div>
             )}
-
             <FormInput
               id="fullName"
               label="Full name"
               type="text"
               autoComplete="name"
-              placeholder="Your full name"
+              placeholder="e.g. Amina Mwangi"
               value={form.fullName}
               error={errors.fullName}
               onChange={(e) => setForm({ ...form, fullName: e.target.value })}
@@ -142,12 +150,11 @@ export default function SignupPage() {
               label="Phone (optional)"
               type="tel"
               autoComplete="tel"
-              placeholder="+2547xxxxxxxx"
+              placeholder="+254 7XX XXX XXX"
               value={form.phone}
               error={errors.phone}
               onChange={(e) => setForm({ ...form, phone: e.target.value })}
             />
-
             <div className="password-field">
               <FormInput
                 id="password"
@@ -167,20 +174,33 @@ export default function SignupPage() {
                 <Icon name="eye" size={18} />
               </button>
             </div>
-
-            <FormInput
-              id="confirmPassword"
-              label="Confirm password"
-              type={showPassword ? "text" : "password"}
-              autoComplete="new-password"
-              placeholder="Repeat your password"
-              value={form.confirmPassword}
-              error={errors.confirmPassword}
-              onChange={(e) =>
-                setForm({ ...form, confirmPassword: e.target.value })
-              }
-            />
-
+            <div className="password-field">
+              <FormInput
+                id="confirmPassword"
+                label="Confirm password"
+                type={showConfirm ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Re-enter your password"
+                value={form.confirmPassword}
+                error={errors.confirmPassword}
+                onChange={(e) =>
+                  setForm({ ...form, confirmPassword: e.target.value })
+                }
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirm(!showConfirm)}
+                aria-label={showConfirm ? "Hide password" : "Show password"}
+              >
+                <Icon name="eye" size={18} />
+              </button>
+            </div>
+            <div className="form-options">
+              <label>
+                <input type="checkbox" required />I agree to the KCRPMS terms of
+                use
+              </label>
+            </div>
             <button className="button button--full" disabled={loading}>
               {loading ? (
                 <LoadingIndicator label="Creating account..." />
@@ -191,9 +211,11 @@ export default function SignupPage() {
               )}
             </button>
           </form>
-
           <small className="login-help">
-            Already registered? <Link to="/login">Sign in</Link>
+            Already have an account? <Link to="/login">Sign in</Link>
+          </small>
+          <small className="login-help">
+            Tenants are invited by their landlord — no public signup.
           </small>
         </div>
       </section>

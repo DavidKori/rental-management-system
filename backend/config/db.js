@@ -28,9 +28,9 @@ connectDB();
 // Returns [result, fields] — the standard mysql2/promise tuple.
 //   SELECT            → const [rows] = await query(...)     (rows = array of rows)
 //   INSERT/UPDATE/DELETE → const [result] = await query(...) (result = { insertId, affectedRows, ... })
+// config/db.js
 export async function query(sql, params = []) {
   const [result, fields] = await pool.execute(sql, params);
   return [result, fields];
 }
-
 export default pool;

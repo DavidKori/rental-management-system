@@ -165,6 +165,7 @@ export const createPayment = asyncHandler(async (req, res) => {
     paymentDate = null,
     notes = null,
     autoAllocate: shouldAutoAllocate = true,
+    idempotencyKey = null,
   } = req.body;
 
   if (!Number.isInteger(Number(leaseId)) || Number(leaseId) <= 0)
@@ -176,6 +177,19 @@ export const createPayment = asyncHandler(async (req, res) => {
       400,
       "paymentMethod must be CASH, MPESA, BANK, or OTHER",
     );
+
+  // Idempotency check — return the original payment if this key was already used
+  if (idempotencyKey) {
+    const [[existing]] = await query(
+      `SELECT payment_id FROM payments WHERE idempotency_key = ? LIMIT 1`,
+      [idempotencyKey],
+    );
+    if (existing) {
+      return res.status(200).json({
+        data: { paymentId: existing.payment_id, idempotent: true },
+      });
+    }
+  }
 
   const conn = await pool.getConnection();
   try {
@@ -210,8 +224,8 @@ export const createPayment = asyncHandler(async (req, res) => {
     const [insRes] = await conn.execute(
       `INSERT INTO payments
          (lease_id, recorded_by, amount, payment_method, transaction_reference,
-          payment_date, notes, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')`,
+          payment_date, notes, status, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?)`,
       [
         lease.lease_id,
         req.user.userId,
@@ -220,6 +234,7 @@ export const createPayment = asyncHandler(async (req, res) => {
         transactionReference,
         paidAt,
         notes,
+        idempotencyKey,
       ],
     );
     const paymentId = insRes.insertId;
@@ -273,8 +288,30 @@ export const createPayment = asyncHandler(async (req, res) => {
     });
   } catch (err) {
     await conn.rollback();
-    // Friendly duplicate-reference error
+
+    // Friendly duplicate errors — distinguish reference vs idempotency key
     if (err.code === "ER_DUP_ENTRY") {
+      const msg = String(err.sqlMessage || err.message || "");
+      if (msg.includes("uq_payment_idem") || msg.includes("idempotency")) {
+        // Race: two requests with the same idempotencyKey arrived together —
+        // one committed, one failed on the unique index. Return the winner.
+        if (idempotencyKey) {
+          const [[existing]] = await query(
+            `SELECT payment_id FROM payments WHERE idempotency_key = ? LIMIT 1`,
+            [idempotencyKey],
+          );
+          if (existing) {
+            return res.status(200).json({
+              data: { paymentId: existing.payment_id, idempotent: true },
+            });
+          }
+        }
+        throw new AppError(
+          409,
+          "Duplicate idempotency key",
+          "DUPLICATE_IDEMPOTENCY_KEY",
+        );
+      }
       throw new AppError(
         409,
         "transactionReference already exists",
@@ -286,7 +323,6 @@ export const createPayment = asyncHandler(async (req, res) => {
     conn.release();
   }
 });
-
 /* ================================================================ */
 /* POST /api/v1/payments/:id/allocate      (LANDLORD only)          */
 /* Manually allocate more of an existing payment to specific charges */
@@ -464,13 +500,14 @@ export const reversePayment = asyncHandler(async (req, res) => {
     }
 
     const freed = await reverseAllocations(conn, paymentId);
-
     await conn.execute(
       `UPDATE payments
-          SET status = 'REVERSED',
-              notes = CONCAT(COALESCE(notes, ''), IF(? IS NULL, '', CONCAT('\n[REVERSED] ', ?)))
-        WHERE payment_id = ?`,
-      [reason, reason, paymentId],
+      SET status = 'REVERSED',
+          reversed_by = ?,
+          reversed_at = NOW(),
+          notes = CONCAT(COALESCE(notes, ''), IF(? IS NULL, '', CONCAT('\n[REVERSED] ', ?)))
+    WHERE payment_id = ?`,
+      [req.user.userId, reason, reason, paymentId],
     );
 
     await conn.commit();
