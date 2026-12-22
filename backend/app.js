@@ -42,7 +42,7 @@ app.use("/api/v1/deposits", protect, depositRoutes);
 app.use("/api/v1/dashboard", protect, dashboardRoutes);
 app.use("/api/v1/auth", authRoutes); // public (me is protected internally)
 app.use("/api/v1/users", protect, userRoutes);
-app.use("/api/v1/mpesa", protect, mpesaRoutes);
+app.use("/api/v1/mpesa", mpesaRoutes);
 
 app.get("/", (_req, res) => res.json({ ok: true }));
 app.get("/health", (_req, res) => res.json({ ok: true }));
