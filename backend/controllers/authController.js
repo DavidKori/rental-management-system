@@ -177,19 +177,42 @@ export const refresh = asyncHandler(async (req, res) => {
 /* ================================================================ */
 /* GET /api/v1/auth/me                                              */
 /* ================================================================ */
+// authController.me — add assignment join for TENANT
 export const me = asyncHandler(async (req, res) => {
   const [rows] = await query(
-    `SELECT user_id AS userId, full_name AS fullName, email, phone, role,
-            account_status AS accountStatus, landlord_id AS landlordId,
-            created_at AS createdAt
-       FROM users WHERE user_id = ? AND deleted_at IS NULL LIMIT 1`,
+    `SELECT u.user_id AS userId, u.full_name AS fullName, u.email, u.phone, u.role,
+            u.account_status AS accountStatus, u.landlord_id AS landlordId,
+            u.created_at AS createdAt,
+            tua.assignment_id AS assignmentId,
+            tua.unit_id AS assignedUnitId,
+            un.unit_number AS assignedUnitNumber,
+            un.unit_name AS assignedUnitName,
+            pr.property_name AS assignedPropertyName
+       FROM users u
+       LEFT JOIN tenant_unit_assignments tua
+              ON tua.tenant_id = u.user_id AND tua.is_active = 1
+       LEFT JOIN units un ON un.unit_id = tua.unit_id
+       LEFT JOIN properties pr ON pr.property_id = un.property_id
+      WHERE u.user_id = ? AND u.deleted_at IS NULL LIMIT 1`,
     [req.user.userId],
   );
   const user = rows[0];
-
   if (!user) throw new AppError(404, "User not found");
   res.json({ data: user });
 });
+// export const me = asyncHandler(async (req, res) => {
+//   const [rows] = await query(
+//     `SELECT user_id AS userId, full_name AS fullName, email, phone, role,
+//             account_status AS accountStatus, landlord_id AS landlordId,
+//             created_at AS createdAt
+//        FROM users WHERE user_id = ? AND deleted_at IS NULL LIMIT 1`,
+//     [req.user.userId],
+//   );
+//   const user = rows[0];
+
+//   if (!user) throw new AppError(404, "User not found");
+//   res.json({ data: user });
+// });
 
 /* ================================================================ */
 /* POST /api/v1/auth/logout                                         */

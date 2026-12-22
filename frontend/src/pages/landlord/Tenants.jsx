@@ -27,10 +27,8 @@ const TENANT_STATUS_FILTERS = ["ACTIVE", "INVITED", "INACTIVE"];
 const REQUEST_STATUS_FILTERS = ["PENDING", "APPROVED", "REJECTED"];
 
 export default function Tenants() {
-  const [tab, setTab] = useState("tenants"); // 'tenants' | 'requests'
-
-  /* ---------------- Shared state ---------------- */
-  const [notice, setNotice] = useState("");
+  const [tab, setTab] = useState("tenants");
+  const [notice, setNotice] = useState({ msg: "", type: "info" });
   const [error, setError] = useState("");
 
   /* ---------------- Tenants ---------------- */
@@ -40,6 +38,10 @@ export default function Tenants() {
   const [tenantStatusFilter, setTenantStatusFilter] = useState("All");
   const [inviteOpen, setInviteOpen] = useState(false);
   const [resendTarget, setResendTarget] = useState(null);
+  const [assignTarget, setAssignTarget] = useState(null);
+
+  /* ---------------- Units (for selectors) ---------------- */
+  const [availableUnits, setAvailableUnits] = useState([]);
 
   /* ---------------- Requests ---------------- */
   const [requests, setRequests] = useState([]);
@@ -53,12 +55,10 @@ export default function Tenants() {
 
   const flash = (msg, type = "info") => {
     setNotice({ msg, type });
-    window.setTimeout(() => setNotice(""), 4500);
+    window.setTimeout(() => setNotice({ msg: "", type: "info" }), 4500);
   };
 
-  /* ================================================================
-     Loaders
-     ================================================================ */
+  /* ---------------- Loaders ---------------- */
   const loadTenants = useCallback(async () => {
     setTenantsLoading(true);
     setError("");
@@ -69,6 +69,15 @@ export default function Tenants() {
       setError(err.message);
     } finally {
       setTenantsLoading(false);
+    }
+  }, []);
+
+  const loadAvailableUnits = useCallback(async () => {
+    try {
+      const res = await api.get(`${E.units}?status=UNOCCUPIED&limit=100`);
+      setAvailableUnits(res.data || []);
+    } catch {
+      setAvailableUnits([]);
     }
   }, []);
 
@@ -87,32 +96,33 @@ export default function Tenants() {
 
   useEffect(() => {
     loadTenants();
-  }, [loadTenants]);
+    loadAvailableUnits();
+  }, [loadTenants, loadAvailableUnits]);
 
   useEffect(() => {
     loadRequests();
   }, [loadRequests]);
 
-  /* ================================================================
-     Invite tenant
-     ================================================================ */
+  /* ---------------- Invite ---------------- */
   const submitInvite = async (event) => {
     event.preventDefault();
     const fd = new FormData(event.currentTarget);
+    const unitRaw = fd.get("unitId")?.toString();
     const payload = {
       fullName: fd.get("fullName")?.toString().trim(),
       email: fd.get("email")?.toString().trim(),
       phone: fd.get("phone")?.toString().trim() || null,
+      unitId: unitRaw && unitRaw !== "" ? Number(unitRaw) : null,
     };
     setSubmitting(true);
     try {
       await api.post(E.inviteTenant, payload);
       setInviteOpen(false);
       flash(
-        `Invitation sent to ${payload.email}. The tenant will set their password from the email link.`,
+        `Invitation sent to ${payload.email}${payload.unitId ? " with an assigned unit" : ""}.`,
         "success",
       );
-      await loadTenants();
+      await Promise.all([loadTenants(), loadAvailableUnits()]);
     } catch (err) {
       flash(err.message, "error");
     } finally {
@@ -120,9 +130,7 @@ export default function Tenants() {
     }
   };
 
-  /* ================================================================
-     Resend invite
-     ================================================================ */
+  /* ---------------- Resend ---------------- */
   const confirmResend = async () => {
     if (!resendTarget) return;
     setSubmitting(true);
@@ -138,9 +146,28 @@ export default function Tenants() {
     }
   };
 
-  /* ================================================================
-     Approve tenancy request
-     ================================================================ */
+  /* ---------------- Reassign unit ---------------- */
+  const submitAssign = async (event) => {
+    event.preventDefault();
+    if (!assignTarget) return;
+    const fd = new FormData(event.currentTarget);
+    const unitRaw = fd.get("unitId")?.toString();
+    const unitId =
+      unitRaw === "" || unitRaw === "none" ? null : Number(unitRaw);
+    setSubmitting(true);
+    try {
+      await api.patch(E.assignTenantUnit(assignTarget.userId), { unitId });
+      setAssignTarget(null);
+      flash(unitId ? "Unit assigned." : "Unit assignment cleared.", "success");
+      await Promise.all([loadTenants(), loadAvailableUnits()]);
+    } catch (err) {
+      flash(err.message, "error");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  /* ---------------- Approve ---------------- */
   const submitApprove = async (event) => {
     event.preventDefault();
     if (!approveTarget) return;
@@ -170,7 +197,7 @@ export default function Tenants() {
         `Request approved. Lease #${res.data.leaseId} created, unit now occupied.`,
         "success",
       );
-      await Promise.all([loadTenants(), loadRequests()]);
+      await Promise.all([loadTenants(), loadRequests(), loadAvailableUnits()]);
     } catch (err) {
       flash(err.message, "error");
     } finally {
@@ -178,9 +205,7 @@ export default function Tenants() {
     }
   };
 
-  /* ================================================================
-     Reject tenancy request
-     ================================================================ */
+  /* ---------------- Reject ---------------- */
   const submitReject = async (event) => {
     event.preventDefault();
     if (!rejectTarget) return;
@@ -199,9 +224,7 @@ export default function Tenants() {
     }
   };
 
-  /* ================================================================
-     Filters
-     ================================================================ */
+  /* ---------------- Filter ---------------- */
   const visibleTenants = useMemo(() => {
     return tenants.filter((t) => {
       const searchMatch = [t.fullName, t.email, t.phone, String(t.userId)]
@@ -236,9 +259,7 @@ export default function Tenants() {
     (r) => r.requestStatus === "PENDING",
   ).length;
 
-  /* ================================================================
-     Columns
-     ================================================================ */
+  /* ---------------- Columns ---------------- */
   const tenantColumns = [
     {
       key: "fullName",
@@ -252,6 +273,14 @@ export default function Tenants() {
     },
     { key: "email", label: "Email" },
     { key: "phone", label: "Phone", render: (r) => r.phone || "—" },
+    {
+      key: "assignedUnitId",
+      label: "Assigned unit",
+      render: (r) =>
+        r.assignedUnitNumber
+          ? `${r.assignedPropertyName || "—"} · ${r.assignedUnitNumber}`
+          : "—",
+    },
     {
       key: "accountStatus",
       label: "Status",
@@ -270,17 +299,26 @@ export default function Tenants() {
     {
       key: "action",
       label: "Actions",
-      render: (r) =>
-        r.accountStatus === "INVITED" ? (
+      render: (r) => (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <button
+            type="button"
             className="button button--quiet"
-            onClick={() => setResendTarget(r)}
+            onClick={() => setAssignTarget(r)}
           >
-            Resend invite
+            Assign unit
           </button>
-        ) : (
-          <span style={{ color: "#6b7280", fontSize: 12 }}>—</span>
-        ),
+          {r.accountStatus === "INVITED" && (
+            <button
+              type="button"
+              className="button button--quiet"
+              onClick={() => setResendTarget(r)}
+            >
+              Resend invite
+            </button>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -320,10 +358,15 @@ export default function Tenants() {
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {r.requestStatus === "PENDING" && (
             <>
-              <button className="button" onClick={() => setApproveTarget(r)}>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setApproveTarget(r)}
+              >
                 Approve
               </button>
               <button
+                type="button"
                 className="button button--danger"
                 onClick={() => setRejectTarget(r)}
               >
@@ -340,10 +383,22 @@ export default function Tenants() {
       ),
     },
   ];
-  console.log("TENANT_STATUS_FILTERS", visibleTenants);
-  /* ================================================================
-     Render
-     ================================================================ */
+
+  const unitOptions = (selectedUnitId) =>
+    availableUnits
+      .filter(
+        (u) => !selectedUnitId || u.unitId === Number(selectedUnitId) || true,
+      )
+      .map((u) => (
+        <option key={u.unitId} value={u.unitId}>
+          {u.propertyName} · {u.unitNumber}
+          {u.unitName ? ` — ${u.unitName}` : ""}
+          {u.monthlyRent != null
+            ? ` (KES ${Number(u.monthlyRent).toLocaleString("en-KE")})`
+            : ""}
+        </option>
+      ));
+
   return (
     <DashboardShell title="Tenants">
       <div className="page-intro">
@@ -351,15 +406,19 @@ export default function Tenants() {
           <h2>Tenants</h2>
           <p>Manage your tenants, invitations, and tenancy requests.</p>
         </div>
-        <button className="button" onClick={() => setInviteOpen(true)}>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            loadAvailableUnits();
+            setInviteOpen(true);
+          }}
+        >
           <Icon name="plus" size={18} /> Invite tenant
         </button>
       </div>
 
-      <Notification
-        type={notice.type || "info"}
-        message={notice.msg || notice}
-      />
+      <Notification type={notice.type} message={notice.msg} />
       {error && <div className="form-error">{error}</div>}
 
       {/* ---------- Tab bar ---------- */}
@@ -373,6 +432,7 @@ export default function Tenants() {
         }}
       >
         <button
+          type="button"
           onClick={() => setTab("tenants")}
           style={{
             padding: "10px 16px",
@@ -388,6 +448,7 @@ export default function Tenants() {
           All tenants ({tenants.length})
         </button>
         <button
+          type="button"
           onClick={() => setTab("requests")}
           style={{
             padding: "10px 16px",
@@ -420,9 +481,7 @@ export default function Tenants() {
         </button>
       </div>
 
-      {/* ==============================================================
-          TENANTS TAB
-          ============================================================== */}
+      {/* ---------- Tenants tab ---------- */}
       {tab === "tenants" && (
         <section className="data-card">
           <div className="data-card__toolbar">
@@ -461,9 +520,7 @@ export default function Tenants() {
         </section>
       )}
 
-      {/* ==============================================================
-          REQUESTS TAB
-          ============================================================== */}
+      {/* ---------- Requests tab ---------- */}
       {tab === "requests" && (
         <section className="data-card">
           <div className="data-card__toolbar">
@@ -502,9 +559,7 @@ export default function Tenants() {
         </section>
       )}
 
-      {/* ==============================================================
-          INVITE MODAL
-          ============================================================== */}
+      {/* ---------- Invite modal ---------- */}
       <Modal
         open={inviteOpen}
         title="Invite a tenant"
@@ -527,6 +582,19 @@ export default function Tenants() {
             <span>Phone (optional)</span>
             <input name="phone" type="tel" placeholder="+2547XXXXXXXX" />
           </label>
+          <label>
+            <span>Assign unit (optional)</span>
+            <select name="unitId" defaultValue="">
+              <option value="">— No unit assigned —</option>
+              {unitOptions(null)}
+            </select>
+          </label>
+          {availableUnits.length === 0 && (
+            <p className="form-note">
+              You have no unoccupied units available to assign. You can assign a
+              unit later from the tenant list.
+            </p>
+          )}
           <div className="modal__actions">
             <button
               type="button"
@@ -543,9 +611,66 @@ export default function Tenants() {
         </form>
       </Modal>
 
-      {/* ==============================================================
-          RESEND INVITE MODAL
-          ============================================================== */}
+      {/* ---------- Reassign unit modal ---------- */}
+      <Modal
+        open={!!assignTarget}
+        title="Assign unit"
+        onClose={() => setAssignTarget(null)}
+      >
+        {assignTarget && (
+          <form className="modal-form" onSubmit={submitAssign}>
+            <p style={{ marginBottom: 8 }}>
+              Assign a unit to <strong>{assignTarget.fullName}</strong> (
+              {assignTarget.email})
+            </p>
+            {assignTarget.assignedUnitNumber && (
+              <p className="form-note">
+                Currently assigned: {assignTarget.assignedPropertyName} ·{" "}
+                {assignTarget.assignedUnitNumber}. Selecting a new unit will
+                deactivate this assignment.
+              </p>
+            )}
+            <label>
+              <span>Unit</span>
+              <select
+                name="unitId"
+                defaultValue={
+                  assignTarget.assignedUnitId
+                    ? String(assignTarget.assignedUnitId)
+                    : ""
+                }
+              >
+                <option value="">— Unassign —</option>
+                {unitOptions(assignTarget.assignedUnitId)}
+                {assignTarget.assignedUnitId &&
+                  !availableUnits.some(
+                    (u) => u.unitId === assignTarget.assignedUnitId,
+                  ) && (
+                    <option value={assignTarget.assignedUnitId}>
+                      {assignTarget.assignedPropertyName} ·{" "}
+                      {assignTarget.assignedUnitNumber} (current)
+                    </option>
+                  )}
+              </select>
+            </label>
+            <div className="modal__actions">
+              <button
+                type="button"
+                className="button button--quiet"
+                onClick={() => setAssignTarget(null)}
+                disabled={submitting}
+              >
+                Cancel
+              </button>
+              <button className="button" type="submit" disabled={submitting}>
+                {submitting ? "Saving..." : "Save assignment"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* ---------- Resend modal ---------- */}
       <Modal
         open={!!resendTarget}
         title="Resend invitation"
@@ -559,6 +684,7 @@ export default function Tenants() {
             </p>
             <div className="modal__actions">
               <button
+                type="button"
                 className="button button--quiet"
                 onClick={() => setResendTarget(null)}
                 disabled={submitting}
@@ -566,6 +692,7 @@ export default function Tenants() {
                 Cancel
               </button>
               <button
+                type="button"
                 className="button"
                 onClick={confirmResend}
                 disabled={submitting}
@@ -577,9 +704,7 @@ export default function Tenants() {
         )}
       </Modal>
 
-      {/* ==============================================================
-          APPROVE MODAL
-          ============================================================== */}
+      {/* ---------- Approve modal ---------- */}
       <Modal
         open={!!approveTarget}
         title="Approve tenancy request"
@@ -631,9 +756,7 @@ export default function Tenants() {
         )}
       </Modal>
 
-      {/* ==============================================================
-          REJECT MODAL
-          ============================================================== */}
+      {/* ---------- Reject modal ---------- */}
       <Modal
         open={!!rejectTarget}
         title="Reject tenancy request"
@@ -660,6 +783,7 @@ export default function Tenants() {
                 Cancel
               </button>
               <button
+                // type="button"
                 className="button button--danger"
                 type="submit"
                 disabled={submitting}

@@ -92,10 +92,11 @@ export const getUser = asyncHandler(async (req, res) => {
     throw new AppError(403, "Forbidden");
   }
 
-  const [user] = await query(
+  const [userRows] = await query(
     `SELECT ${PUBLIC_FIELDS} FROM users WHERE user_id = ? AND deleted_at IS NULL`,
     [id],
   );
+  const user = userRows[0];
   if (!user) throw new AppError(404, "User not found");
 
   // Landlord can only see tenants linked to them (or themselves)
@@ -108,7 +109,7 @@ export const getUser = asyncHandler(async (req, res) => {
   }
 
   // Attach current active lease (if any)
-  const [lease] = await query(
+  const [leaseRows] = await query(
     `SELECT l.lease_id AS leaseId,
             l.start_date AS startDate,
             l.end_date AS endDate,
@@ -127,6 +128,7 @@ export const getUser = asyncHandler(async (req, res) => {
       LIMIT 1`,
     [id],
   );
+  const lease = leaseRows[0];
 
   res.json({ data: { ...user, currentLease: lease || null } });
 });
@@ -172,10 +174,11 @@ export const updateUser = asyncHandler(async (req, res) => {
   );
   if (result.affectedRows === 0) throw new AppError(404, "User not found");
 
-  const [updated] = await query(
+  const [updatedRows] = await query(
     `SELECT ${PUBLIC_FIELDS} FROM users WHERE user_id = ?`,
     [id],
   );
+  const updated = updatedRows[0];
 
   await log(
     req.user.userId,
@@ -202,11 +205,11 @@ export const updateUserStatus = asyncHandler(async (req, res) => {
 
   // Don't allow landlord to deactivate a tenant with an active lease
   if (accountStatus === "INACTIVE") {
-    const [activeLease] = await query(
+    const [leaseRows] = await query(
       `SELECT lease_id FROM leases WHERE tenant_id = ? AND lease_status = 'ACTIVE' LIMIT 1`,
       [id],
     );
-    if (activeLease) {
+    if (leaseRows.length) {
       throw new AppError(
         409,
         "Cannot deactivate tenant with an active lease",
@@ -241,11 +244,11 @@ export const deleteUser = asyncHandler(async (req, res) => {
 
   if (id === req.user.userId) throw new AppError(400, "Cannot delete yourself");
 
-  const [activeLease] = await query(
+  const [leaseRows] = await query(
     `SELECT lease_id FROM leases WHERE tenant_id = ? AND lease_status = 'ACTIVE' LIMIT 1`,
     [id],
   );
-  if (activeLease) {
+  if (leaseRows.length) {
     throw new AppError(
       409,
       "Cannot delete user with an active lease",

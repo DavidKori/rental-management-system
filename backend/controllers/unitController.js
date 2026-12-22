@@ -113,8 +113,12 @@ export const listAvailableUnits = asyncHandler(async (req, res) => {
   const params = [];
 
   if (req.user.role === "LANDLORD") {
-    // Landlord sees own available units
     where.push("p.landlord_id = ?");
+    params.push(req.user.userId);
+  } else if (req.user.role === "TENANT") {
+    where.push(
+      "p.landlord_id = (SELECT landlord_id FROM users WHERE user_id = ?)",
+    );
     params.push(req.user.userId);
   }
   // Tenants see all available units across landlords
@@ -255,9 +259,13 @@ export const createUnit = asyncHandler(async (req, res) => {
     `SELECT property_id, landlord_id FROM properties WHERE property_id = ?`,
     [Number(propertyId)],
   );
+  console.log("property", property);
+  console.log("check", property.landlord_id !== req.user.userId);
+  console.log("user", req.user.userId);
   if (!property) throw new AppError(404, "Property not found");
-  if (property.landlord_id !== req.user.userId)
+  if (Number(property[0].landlord_id) !== Number(req.user.userId)) {
     throw new AppError(403, "Forbidden");
+  }
 
   try {
     const [result] = await query(
@@ -302,6 +310,7 @@ export const createUnit = asyncHandler(async (req, res) => {
       },
     });
   } catch (err) {
+    console.log(err);
     if (err.code === "ER_DUP_ENTRY") {
       throw new AppError(
         409,
@@ -331,7 +340,7 @@ export const updateUnit = asyncHandler(async (req, res) => {
     [id],
   );
   if (!unit) throw new AppError(404, "Unit not found");
-  if (unit.landlord_id !== req.user.userId)
+  if (unit[0].landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");
 
   const { unitNumber, unitName, unitType, monthlyRent, description } = req.body;

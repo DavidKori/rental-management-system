@@ -11,6 +11,18 @@ import { api, apiConfig } from "../../services/api.js";
 
 const E = apiConfig.endpoints;
 
+const fmtDate = (v) => {
+  if (!v) return "—";
+  const d = new Date(String(v).replace(" ", "T"));
+  return isNaN(d)
+    ? v
+    : d.toLocaleDateString("en-KE", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+};
+
 export default function Properties() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -19,8 +31,9 @@ export default function Properties() {
   const [query, setQuery] = useState("");
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [editTarget, setEditTarget] = useState(null); // { propertyId, propertyName, description }
+  const [editTarget, setEditTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [detailTarget, setDetailTarget] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const flash = (msg, type = "info") => {
@@ -28,20 +41,19 @@ export default function Properties() {
     window.setTimeout(() => setNotice(""), 4000);
   };
 
-  /* ---------------- Fetch list ---------------- */
+  /* ---------------- Fetch list (keep full detail per row) ---------------- */
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
       const res = await api.get(`${E.properties}?page=1&limit=100`);
-      // Enrich each property with unit stats in parallel
       const enriched = await Promise.all(
         (res.data || []).map(async (p) => {
           try {
             const detail = await api.get(E.propertyById(p.propertyId));
-            return { ...p, unitStats: detail.data.unitStats };
+            return { ...p, ...detail.data, _detail: detail.data };
           } catch {
-            return { ...p, unitStats: null };
+            return { ...p, _detail: null };
           }
         }),
       );
@@ -116,6 +128,12 @@ export default function Properties() {
     }
   };
 
+  /* ---------------- Open details modal ---------------- */
+  const openDetail = (row) => {
+    console.log("[Properties] openDetail called with:", row);
+    setDetailTarget(row?._detail || row);
+  };
+
   /* ---------------- Filter + columns ---------------- */
   const visible = useMemo(
     () =>
@@ -165,6 +183,16 @@ export default function Properties() {
       label: "Actions",
       render: (r) => (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="button button--quiet"
+            onClick={() => {
+              openDetail(r);
+              console.error("what");
+            }}
+          >
+            View details
+          </button>
           <Link
             className="button button--quiet"
             to={`/landlord/units?propertyId=${r.propertyId}`}
@@ -172,12 +200,14 @@ export default function Properties() {
             Units
           </Link>
           <button
+            type="button"
             className="button button--quiet"
             onClick={() => setEditTarget(r)}
           >
             Edit
           </button>
           <button
+            type="button"
             className="button button--danger"
             onClick={() => setDeleteTarget(r)}
           >
@@ -188,6 +218,10 @@ export default function Properties() {
     },
   ];
 
+  const stats = detailTarget?.unitStats;
+  const byStatus = stats?.byStatus || {};
+  const total = stats?.total ?? 0;
+
   return (
     <DashboardShell title="My Properties">
       <div className="page-intro">
@@ -195,7 +229,11 @@ export default function Properties() {
           <h2>My Properties</h2>
           <p>Manage the properties registered to your landlord account.</p>
         </div>
-        <button className="button" onClick={() => setCreateOpen(true)}>
+        <button
+          type="button"
+          className="button"
+          onClick={() => setCreateOpen(true)}
+        >
           <Icon name="plus" size={18} /> Add property
         </button>
       </div>
@@ -260,6 +298,100 @@ export default function Properties() {
         </form>
       </Modal>
 
+      {/* ---------- View details modal ---------- */}
+      <Modal
+        open={!!detailTarget}
+        title={detailTarget?.propertyName || "Property details"}
+        onClose={() => setDetailTarget(null)}
+      >
+        {detailTarget && (
+          <div className="modal-form">
+            <div className="detail-card__hero">
+              <span>
+                <Icon name="building" size={30} />
+              </span>
+              <div>
+                <small>Property</small>
+                <h2>{detailTarget.propertyName}</h2>
+                <p>{detailTarget.description || "No description provided."}</p>
+              </div>
+            </div>
+
+            <dl className="detail-grid">
+              <div>
+                <dt>Property name</dt>
+                <dd>{detailTarget.propertyName}</dd>
+              </div>
+              <div>
+                <dt>Total units</dt>
+                <dd>{total}</dd>
+              </div>
+              <div>
+                <dt>Occupied</dt>
+                <dd>{byStatus.OCCUPIED ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Unoccupied</dt>
+                <dd>{byStatus.UNOCCUPIED ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Under maintenance</dt>
+                <dd>{byStatus.UNDER_MAINTENANCE ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Occupancy rate</dt>
+                <dd>
+                  {total
+                    ? `${Math.round(((byStatus.OCCUPIED ?? 0) / total) * 100)}%`
+                    : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt>Landlord</dt>
+                <dd>{detailTarget.landlordName || "—"}</dd>
+              </div>
+              <div>
+                <dt>Landlord email</dt>
+                <dd>{detailTarget.landlordEmail || "—"}</dd>
+              </div>
+              <div>
+                <dt>Landlord phone</dt>
+                <dd>{detailTarget.landlordPhone || "—"}</dd>
+              </div>
+              <div>
+                <dt>Created by</dt>
+                <dd>{detailTarget.createdByName || "—"}</dd>
+              </div>
+              <div>
+                <dt>Created</dt>
+                <dd>{fmtDate(detailTarget.createdAt)}</dd>
+              </div>
+              <div>
+                <dt>Property ID</dt>
+                <dd>#{detailTarget.propertyId}</dd>
+              </div>
+            </dl>
+
+            <div className="modal__actions">
+              <Link
+                className="button button--quiet"
+                to={`/landlord/units?propertyId=${detailTarget.propertyId}`}
+                onClick={() => setDetailTarget(null)}
+              >
+                View units
+              </Link>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setDetailTarget(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* ---------- Edit modal ---------- */}
       <Modal
         open={!!editTarget}
@@ -317,6 +449,7 @@ export default function Properties() {
             </p>
             <div className="modal__actions">
               <button
+                type="button"
                 className="button button--quiet"
                 onClick={() => setDeleteTarget(null)}
                 disabled={submitting}
@@ -324,6 +457,7 @@ export default function Properties() {
                 Cancel
               </button>
               <button
+                type="button"
                 className="button button--danger"
                 onClick={confirmDelete}
                 disabled={submitting}

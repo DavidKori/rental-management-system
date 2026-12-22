@@ -4,12 +4,14 @@ import cors from "cors";
 import { errorHandler } from "./middlewares/errorMiddleware.js";
 import { notFound } from "./middlewares/notFoundMiddleware.js";
 import { protect } from "./middlewares/authMiddleware.js";
+import requestLogger from "./middlewares/requestLogger.js";
 const app = express();
 
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+app.use(requestLogger);
 import authRoutes from "./routes/authRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import leaseRoutes from "./routes/leaseRoutes.js";

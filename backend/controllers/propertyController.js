@@ -85,10 +85,11 @@ export const getProperty = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid property id");
 
-  const [property] = await query(
+  const [propertyRows] = await query(
     `SELECT ${PROPERTY_SELECT} ${PROPERTY_JOINS} WHERE p.property_id = ?`,
     [id],
   );
+  const property = propertyRows[0];
   if (!property) throw new AppError(404, "Property not found");
 
   if (req.user.role === "LANDLORD" && property.landlordId !== req.user.userId) {
@@ -96,7 +97,7 @@ export const getProperty = asyncHandler(async (req, res) => {
   }
 
   // Unit summary by status
-  const unitStats = await query(
+  const [unitStats] = await query(
     `SELECT status, COUNT(*) AS count
        FROM units
       WHERE property_id = ?
@@ -120,8 +121,7 @@ export const getProperty = asyncHandler(async (req, res) => {
 
 /* ================================================================ */
 /* GET /api/v1/properties/:id/units                                  */
-/* Convenience — list units on a property (full unit list lives      */
-/* in unit routes, but frontends find this shortcut useful)          */
+/* Convenience — list units on a property                            */
 /* ================================================================ */
 export const listPropertyUnits = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
@@ -129,10 +129,11 @@ export const listPropertyUnits = asyncHandler(async (req, res) => {
     throw new AppError(400, "Invalid property id");
 
   // Ownership check
-  const [property] = await query(
+  const [propertyRows] = await query(
     `SELECT landlord_id FROM properties WHERE property_id = ?`,
     [id],
   );
+  const property = propertyRows[0];
   if (!property) throw new AppError(404, "Property not found");
   if (
     req.user.role === "LANDLORD" &&
@@ -141,7 +142,7 @@ export const listPropertyUnits = asyncHandler(async (req, res) => {
     throw new AppError(403, "Forbidden");
   }
 
-  const units = await query(
+  const [units] = await query(
     `SELECT u.unit_id       AS unitId,
             u.property_id   AS propertyId,
             u.unit_number   AS unitNumber,
@@ -170,7 +171,6 @@ export const listPropertyUnits = asyncHandler(async (req, res) => {
 /* ================================================================ */
 /* POST /api/v1/properties                (LANDLORD only)           */
 /* body: { propertyName, description? }                             */
-/* landlordId defaults to actor; allow explicit for admin later      */
 /* ================================================================ */
 export const createProperty = asyncHandler(async (req, res) => {
   const { propertyName, description = null, landlordId } = req.body;
@@ -187,10 +187,11 @@ export const createProperty = asyncHandler(async (req, res) => {
 
   // If actor specifies another landlordId, they must be a landlord
   if (ownerId !== req.user.userId) {
-    const [owner] = await query(
+    const [ownerRows] = await query(
       `SELECT user_id, role FROM users WHERE user_id = ? AND deleted_at IS NULL`,
       [ownerId],
     );
+    const owner = ownerRows[0];
     if (!owner) throw new AppError(404, "Specified landlord not found");
     if (owner.role !== "LANDLORD")
       throw new AppError(400, "Specified owner is not a landlord");
@@ -212,10 +213,11 @@ export const createProperty = asyncHandler(async (req, res) => {
     JSON.stringify({ propertyName: propertyName.trim(), landlordId: ownerId }),
   );
 
-  const [created] = await query(
+  const [createdRows] = await query(
     `SELECT ${PROPERTY_SELECT} ${PROPERTY_JOINS} WHERE p.property_id = ?`,
     [propertyId],
   );
+  const created = createdRows[0];
 
   res.status(201).json({ data: created });
 });
@@ -229,10 +231,11 @@ export const updateProperty = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid property id");
 
-  const [property] = await query(
+  const [propertyRows] = await query(
     `SELECT property_id, landlord_id FROM properties WHERE property_id = ?`,
     [id],
   );
+  const property = propertyRows[0];
   if (!property) throw new AppError(404, "Property not found");
   if (property.landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");
@@ -268,19 +271,18 @@ export const updateProperty = asyncHandler(async (req, res) => {
     JSON.stringify({ fields: Object.keys(req.body) }),
   );
 
-  const [updated] = await query(
+  const [updatedRows] = await query(
     `SELECT ${PROPERTY_SELECT} ${PROPERTY_JOINS} WHERE p.property_id = ?`,
     [id],
   );
+  const updated = updatedRows[0];
 
   res.json({ data: updated });
 });
 
 /* ================================================================ */
 /* DELETE /api/v1/properties/:id          (LANDLORD only, owner)    */
-/* Blocked if property has ANY units. Landlord must remove units    */
-/* first (soft-delete units is not supported yet — hard delete      */
-/* only after removing active leases).                              */
+/* Blocked if property has ANY units.                               */
 /* ================================================================ */
 export const deleteProperty = asyncHandler(async (req, res) => {
   const id = Number(req.params.id);

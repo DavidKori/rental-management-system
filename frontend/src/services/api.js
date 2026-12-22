@@ -64,6 +64,7 @@ export const apiConfig = {
     tenants: "/tenants", // GET    ?status=
     inviteTenant: "/tenants/invite", // POST   { fullName, email, phone? }
     resendInvite: (id) => `/tenants/${id}/resend-invite`, // POST
+    assignTenantUnit: (id) => `/tenants/${id}/assign-unit`, // PATCH { unitId | null }
 
     /* ============================================================ */
     /* PROPERTIES                                                    */
@@ -157,5 +158,10 @@ export const apiConfig = {
     /* PROFILE (uses /auth/me + /users/:id)                          */
     /* ============================================================ */
     profile: "/auth/me", // GET current user
+    /* ============================================================ */
+    /* MPESA (tenant-initiated payments)                             */
+    /* ============================================================ */
+    mpesaStkPush: "/mpesa/stkpush", // POST   { amount, phone } — TENANT only
+    mpesaStatus: (paymentId) => `/mpesa/status/${paymentId}`, // GET  poll a payment's M-Pesa status
   },
 };

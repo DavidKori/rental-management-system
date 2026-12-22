@@ -70,10 +70,11 @@ export const listNotifications = asyncHandler(async (req, res) => {
 /* Lightweight badge counter — polled by frontend.                   */
 /* ================================================================ */
 export const getUnreadCount = asyncHandler(async (req, res) => {
-  const [row] = await query(
+  const [rows] = await query(
     `SELECT COUNT(*) AS unread FROM notifications WHERE user_id = ? AND is_read = 0`,
     [req.user.userId],
   );
+  const row = rows[0];
   res.json({ data: { unread: Number(row.unread) } });
 });
 
@@ -85,10 +86,11 @@ export const getNotification = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid notification id");
 
-  const [row] = await query(
+  const [rows] = await query(
     `SELECT ${NOTIF_SELECT} FROM notifications WHERE notification_id = ? AND user_id = ?`,
     [id, req.user.userId],
   );
+  const row = rows[0];
   if (!row) throw new AppError(404, "Notification not found");
 
   res.json({ data: row });
@@ -111,12 +113,12 @@ export const markAsRead = asyncHandler(async (req, res) => {
 
   // Row exists but was already read → return success without update
   if (result.affectedRows === 0) {
-    const [exists] = await query(
+    const [existsRows] = await query(
       `SELECT notification_id, is_read FROM notifications
         WHERE notification_id = ? AND user_id = ?`,
       [id, req.user.userId],
     );
-    if (!exists) throw new AppError(404, "Notification not found");
+    if (!existsRows.length) throw new AppError(404, "Notification not found");
   }
 
   res.json({ data: { notificationId: id, isRead: true } });

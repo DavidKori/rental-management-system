@@ -89,10 +89,11 @@ export const getLease = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid lease id");
 
-  const [lease] = await query(
+  const [leaseRows] = await query(
     `SELECT ${LEASE_SELECT} ${LEASE_JOINS} WHERE l.lease_id = ?`,
     [id],
   );
+  const lease = leaseRows[0];
   if (!lease) throw new AppError(404, "Lease not found");
 
   if (req.user.role === "LANDLORD" && lease.landlordId !== req.user.userId) {
@@ -103,7 +104,7 @@ export const getLease = asyncHandler(async (req, res) => {
   }
 
   // Attach financial context — outstanding balance, deposit status, recent payments
-  const [balanceRow] = await query(
+  const [balanceRows] = await query(
     `SELECT
        COALESCE((SELECT SUM(rc.amount) FROM rent_charges rc WHERE rc.lease_id = ?), 0) AS charged,
        COALESCE((SELECT SUM(pa.amount_allocated)
@@ -112,12 +113,13 @@ export const getLease = asyncHandler(async (req, res) => {
                   WHERE p.lease_id = ? AND p.status = 'CONFIRMED'), 0) AS paid`,
     [id, id],
   );
+  const balanceRow = balanceRows[0];
   const outstanding = Math.max(
     0,
     Number(balanceRow.charged) - Number(balanceRow.paid),
   );
 
-  const [deposit] = await query(
+  const [depositRows] = await query(
     `SELECT sd.deposit_id AS depositId, sd.required_amount AS required,
             COALESCE(SUM(CASE WHEN dt.transaction_type IN ('RECEIVED','ADJUSTMENT')
                               THEN dt.amount
@@ -129,8 +131,9 @@ export const getLease = asyncHandler(async (req, res) => {
       GROUP BY sd.deposit_id`,
     [id],
   );
+  const deposit = depositRows[0];
 
-  const recentPayments = await query(
+  const [recentPayments] = await query(
     `SELECT payment_id AS paymentId, amount, payment_method AS method,
             transaction_reference AS reference, payment_date AS paidAt
        FROM payments
@@ -370,7 +373,7 @@ export const updateLease = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid lease id");
 
-  const [lease] = await query(
+  const [leaseRows] = await query(
     `SELECT l.lease_id, l.lease_status, l.start_date, l.end_date, l.monthly_rent,
             pr.landlord_id
        FROM leases l
@@ -379,6 +382,7 @@ export const updateLease = asyncHandler(async (req, res) => {
       WHERE l.lease_id = ?`,
     [id],
   );
+  const lease = leaseRows[0];
   if (!lease) throw new AppError(404, "Lease not found");
   if (lease.landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");

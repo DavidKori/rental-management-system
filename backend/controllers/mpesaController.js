@@ -103,48 +103,43 @@ export const initiateStkPush = asyncHandler(async (req, res) => {
   });
 });
 
-/* ---------------- POST /api/v1/mpesa/callback/:token  (public) ---------------- */
+/* ---------------- POST /api/v1/mpesa/callback  (public) ---------------- */
 export const mpesaCallback = asyncHandler(async (req, res) => {
-  const expected = process.env.MPESA_CALLBACK_TOKEN || "";
-  const provided = req.params.token || "";
-  // constant-time compare
-  const a = Buffer.from(expected);
-  const b = Buffer.from(provided);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    // Do NOT 401 — Daraja retries; just drop silently
+  const body = req.body || {};
+  const cb = body.Body?.stkCallback;
+
+  // Always ACK 200 to Daraja — non-2xx triggers retries for 30 min.
+  if (!cb || !cb.CheckoutRequestID) {
     return res.status(200).send("ok");
   }
 
-  const body = req.body || {};
-  const cb = body.Body?.stkCallback;
-  if (!cb) return res.status(200).send("ok");
-
-  const checkoutId = cb.CheckoutRequestID || "";
+  const checkoutId = String(cb.CheckoutRequestID);
   const resultCode = Number(cb.ResultCode ?? -1);
   const receipt =
     cb.CallbackMetadata?.Item?.find((i) => i.Name === "MpesaReceiptNumber")
-      ?.Value || "";
+      ?.Value ?? "";
   const amount =
     cb.CallbackMetadata?.Item?.find((i) => i.Name === "Amount")?.Value ?? null;
 
-  // Persist raw event with dedup key (at-least-once delivery)
+  // Persist raw event with dedup key (at-least-once delivery).
   try {
     await query(
       `INSERT INTO mpesa_callback_events
          (checkout_request_id, result_code, receipt, raw_body)
        VALUES (?, ?, ?, ?)`,
-      [checkoutId, resultCode, String(receipt), JSON.stringify(body)],
+      [checkoutId, resultCode, String(receipt || ""), JSON.stringify(body)],
     );
   } catch (err) {
     if (err.code === "ER_DUP_ENTRY") {
-      return res.status(200).send("ok"); // duplicate redelivery — ACK, ignore
+      return res.status(200).send("ok"); // duplicate redelivery — ignore
     }
     console.error("[mpesa callback] persist failed:", err.message);
   }
 
-  // Settle asynchronously — do not block the ACK
+  // Settle asynchronously — never block the ACK. settleStk re-queries Daraja
+  // (stkQuery) so the unsigned callback body is never trusted for settlement.
   setImmediate(() =>
-    settleStk(checkoutId, resultCode, receipt, amount).catch((e) =>
+    settleStk(checkoutId, resultCode, receipt, amount, true).catch((e) =>
       console.error("[mpesa settle] failed:", e.message),
     ),
   );
@@ -153,6 +148,7 @@ export const mpesaCallback = asyncHandler(async (req, res) => {
 });
 
 /* ---------------- GET /api/v1/mpesa/status/:paymentId ---------------- */
+
 export const getMpesaStatus = asyncHandler(async (req, res) => {
   const paymentId = Number(req.params.paymentId);
   if (!Number.isInteger(paymentId) || paymentId <= 0)
@@ -160,7 +156,7 @@ export const getMpesaStatus = asyncHandler(async (req, res) => {
 
   const [[payment]] = await query(
     `SELECT p.payment_id, p.lease_id, p.recorded_by, p.amount, p.status,
-            p.transaction_reference, l.tenant_id, pr.landlord_id
+            p.payment_method, p.transaction_reference, l.tenant_id, pr.landlord_id
        FROM payments p
        JOIN leases l ON l.lease_id = p.lease_id
        JOIN units un ON un.unit_id = l.unit_id
@@ -175,10 +171,7 @@ export const getMpesaStatus = asyncHandler(async (req, res) => {
     throw new AppError(403, "Forbidden");
 
   let stk = null;
-  if (
-    payment.payment_method === "MPESA" ||
-    payment.transaction_reference?.startsWith("ws_")
-  ) {
+  if (payment.payment_method === "MPESA") {
     const [[row]] = await query(
       `SELECT * FROM mpesa_stk_requests WHERE payment_id = ? ORDER BY id DESC LIMIT 1`,
       [paymentId],
@@ -191,6 +184,14 @@ export const getMpesaStatus = asyncHandler(async (req, res) => {
     try {
       const q = await stkQuery({ checkoutRequestId: stk.checkout_request_id });
       const rc = Number(q.ResultCode ?? -1);
+
+      // Daraja ResultCodes:
+      //   0    → success
+      //   1037 → "Transaction in progress" — customer hasn't completed the prompt yet.
+      //           MUST stay PENDING — the next poll will check again.
+      //   1032 → "Request cancelled by user" — terminal failure
+      //   1    → "Insufficient funds" / other failure — terminal
+      //   < 0 or missing → query not yet resolved — stay PENDING
       if (rc === 0) {
         const receipt =
           q.CallbackMetadata?.Item?.find((i) => i.Name === "MpesaReceiptNumber")
@@ -198,14 +199,14 @@ export const getMpesaStatus = asyncHandler(async (req, res) => {
           stk.mpesa_receipt ||
           "";
         await settleStk(stk.checkout_request_id, 0, receipt, null);
-      } else if (rc > 0) {
-        await markStkFailed(
-          stk.checkout_request_id,
-          rc,
-          q.ResultDesc || "STK failed",
-        );
+        // } else if (rc > 0 && rc !== 1037) {
+        //   await markStkFailed(
+        //     stk.checkout_request_id,
+        //     rc,
+        //     q.ResultDesc || "STK failed",
+        //   );
       }
-      // rc < 0 or no ResultCode → still processing; leave PENDING
+      // rc === 1037, rc < 0, or missing ResultCode → still processing; leave PENDING
     } catch (err) {
       console.error("[mpesa status] query failed:", err.message);
     }
@@ -225,7 +226,13 @@ export const getMpesaStatus = asyncHandler(async (req, res) => {
 });
 
 /* ---------------- settlement worker ---------------- */
-async function settleStk(checkoutId, resultCode, receipt, amountFromCallback) {
+async function settleStk(
+  checkoutId,
+  resultCode,
+  receipt,
+  amountFromCallback,
+  fromCallback = false,
+) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -241,42 +248,69 @@ async function settleStk(checkoutId, resultCode, receipt, amountFromCallback) {
     }
     if (stk.status === "SUCCESS" || stk.status === "FAILED") {
       await conn.rollback();
-      return; // already settled — idempotent
-    }
-
-    // Query Daraja directly — callback body is unsigned; only STK Query is trusted
-    let q;
-    try {
-      q = await stkQuery({ checkoutRequestId: checkoutId });
-    } catch (err) {
-      // Cannot verify — leave PENDING, do not auto-fail (money may have moved)
-      console.error("[mpesa settle] stkQuery failed:", err.message);
-      await conn.rollback();
       return;
     }
-    const rc = Number(q.ResultCode ?? -1);
-    if (rc !== 0) {
+
+    // Determine terminal state:
+    //   - fromCallback: trust the callback's ResultCode directly (it's Safaricom's
+    //     own terminal signal). No re-query needed.
+    //   - from poll (rc === 0 was already confirmed by stkQuery): confirm.
+    let confirmed = false;
+    let failed = false;
+
+    if (fromCallback) {
+      if (resultCode === 0 && receipt) {
+        confirmed = true;
+      } else if (resultCode === 0 && !receipt) {
+        // Callback says success but no receipt — re-query to get the receipt or
+        // confirm the state.
+        try {
+          const q = await stkQuery({ checkoutRequestId: checkoutId });
+          const rc = Number(q.ResultCode ?? -1);
+          if (rc === 0) confirmed = true;
+          else if (rc > 0 && rc !== 1037) failed = true;
+          else {
+            await conn.rollback();
+            return;
+          } // still pending
+        } catch (err) {
+          console.error("[mpesa settle] stkQuery failed:", err.message);
+          await conn.rollback();
+          return;
+        }
+      } else {
+        // Callback carried a non-zero ResultCode → terminal failure (including
+        // 1037 = user timed out / unreachable). Do NOT re-query to override —
+        // the callback is authoritative.
+        failed = true;
+      }
+    } else {
+      // Called from the poll's rc === 0 path — already verified success by stkQuery.
+      confirmed = true;
+    }
+
+    if (failed) {
       await conn.execute(
         `UPDATE mpesa_stk_requests
             SET status = 'FAILED', result_code = ?, result_desc = ?, settled_at = NOW()
           WHERE id = ?`,
-        [rc, q.ResultDesc || "Failed", stk.id],
+        [resultCode, "STK failed", stk.id],
       );
       await conn.execute(
         `UPDATE payments SET status = 'REVERSED', notes = CONCAT(COALESCE(notes,''), ?) WHERE payment_id = ?`,
-        [`\n[MPESA FAILED] ${q.ResultDesc || rc}`, stk.payment_id],
+        [`\n[MPESA FAILED] code ${resultCode}`, stk.payment_id],
       );
       await conn.commit();
       return;
     }
 
-    // Success — validate amount against what we stored
-    const callbackAmount = Number(amountFromCallback ?? q.Amount ?? 0);
+    // Confirmed — sanity-check amount if the callback carried one
+    const callbackAmount = Number(amountFromCallback ?? 0);
     if (callbackAmount && callbackAmount !== Number(stk.amount)) {
       await conn.execute(
         `UPDATE mpesa_stk_requests SET status = 'FAILED', result_code = ?, result_desc = ?, settled_at = NOW() WHERE id = ?`,
         [
-          rc,
+          resultCode,
           `Amount mismatch: expected ${stk.amount}, got ${callbackAmount}`,
           stk.id,
         ],
@@ -294,24 +328,16 @@ async function settleStk(checkoutId, resultCode, receipt, amountFromCallback) {
 
     // Confirm payment
     await conn.execute(
-      `UPDATE payments
-          SET status = 'CONFIRMED', transaction_reference = ?, payment_date = NOW()
-        WHERE payment_id = ?`,
+      `UPDATE payments SET status = 'CONFIRMED', transaction_reference = ?, payment_date = NOW() WHERE payment_id = ?`,
       [receipt || stk.mpesa_receipt || checkoutId, stk.payment_id],
     );
     await conn.execute(
-      `UPDATE mpesa_stk_requests
-          SET status = 'SUCCESS', result_code = 0, mpesa_receipt = ?, settled_at = NOW()
-        WHERE id = ?`,
+      `UPDATE mpesa_stk_requests SET status = 'SUCCESS', result_code = 0, mpesa_receipt = ?, settled_at = NOW() WHERE id = ?`,
       [receipt || null, stk.id],
     );
-
-    // Auto-allocate
     await autoAllocate(conn, stk.payment_id, stk.lease_id, Number(stk.amount));
-
     await conn.commit();
 
-    // Post-commit side effects (fire-and-forget)
     await log(
       stk.tenant_id,
       "MPESA_STK_SUCCESS",

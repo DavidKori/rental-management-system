@@ -91,10 +91,11 @@ export const getMaintenance = asyncHandler(async (req, res) => {
   if (!Number.isInteger(id) || id <= 0)
     throw new AppError(400, "Invalid maintenance id");
 
-  const [row] = await query(
+  const [rows] = await query(
     `SELECT ${MAINT_SELECT} ${MAINT_JOINS} WHERE mr.maintenance_id = ?`,
     [id],
   );
+  const row = rows[0];
   if (!row) throw new AppError(404, "Maintenance request not found");
 
   if (req.user.role === "LANDLORD" && row.landlordId !== req.user.userId) {
@@ -133,7 +134,7 @@ export const createMaintenance = asyncHandler(async (req, res) => {
   }
 
   // Find the tenant's active lease
-  const [lease] = await query(
+  const [leaseRows] = await query(
     `SELECT l.lease_id, l.unit_id, pr.landlord_id
        FROM leases l
        JOIN units un ON un.unit_id = l.unit_id
@@ -142,6 +143,7 @@ export const createMaintenance = asyncHandler(async (req, res) => {
       LIMIT 1`,
     [req.user.userId],
   );
+  const lease = leaseRows[0];
   if (!lease)
     throw new AppError(409, "You have no active lease — cannot file a request");
 
@@ -213,7 +215,7 @@ export const assignMaintenance = asyncHandler(async (req, res) => {
     throw new AppError(400, "assignedTo is required");
   }
 
-  const [maint] = await query(
+  const [maintRows] = await query(
     `SELECT mr.maintenance_id, mr.status, mr.tenant_id, mr.unit_id,
             pr.landlord_id
        FROM maintenance_requests mr
@@ -222,6 +224,7 @@ export const assignMaintenance = asyncHandler(async (req, res) => {
       WHERE mr.maintenance_id = ?`,
     [id],
   );
+  const maint = maintRows[0];
   if (!maint) throw new AppError(404, "Maintenance request not found");
   if (maint.landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");
@@ -230,10 +233,11 @@ export const assignMaintenance = asyncHandler(async (req, res) => {
   }
 
   // Assignee must be a LANDLORD and not the same as tenant
-  const [assignee] = await query(
+  const [assigneeRows] = await query(
     `SELECT user_id, role FROM users WHERE user_id = ? AND deleted_at IS NULL`,
     [Number(assignedTo)],
   );
+  const assignee = assigneeRows[0];
   if (!assignee) throw new AppError(404, "Assignee not found");
   if (assignee.role !== "LANDLORD")
     throw new AppError(400, "Assignee must be a landlord");
@@ -293,7 +297,7 @@ export const completeMaintenance = asyncHandler(async (req, res) => {
 
   const { resolutionNotes = null } = req.body || {};
 
-  const [maint] = await query(
+  const [maintRows] = await query(
     `SELECT mr.maintenance_id, mr.status, mr.tenant_id, mr.unit_id,
             pr.landlord_id
        FROM maintenance_requests mr
@@ -302,6 +306,7 @@ export const completeMaintenance = asyncHandler(async (req, res) => {
       WHERE mr.maintenance_id = ?`,
     [id],
   );
+  const maint = maintRows[0];
   if (!maint) throw new AppError(404, "Maintenance request not found");
   if (maint.landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");
@@ -352,7 +357,7 @@ export const rejectMaintenance = asyncHandler(async (req, res) => {
 
   const { reason = null } = req.body || {};
 
-  const [maint] = await query(
+  const [maintRows] = await query(
     `SELECT mr.maintenance_id, mr.status, mr.tenant_id,
             pr.landlord_id
        FROM maintenance_requests mr
@@ -361,6 +366,7 @@ export const rejectMaintenance = asyncHandler(async (req, res) => {
       WHERE mr.maintenance_id = ?`,
     [id],
   );
+  const maint = maintRows[0];
   if (!maint) throw new AppError(404, "Maintenance request not found");
   if (maint.landlord_id !== req.user.userId)
     throw new AppError(403, "Forbidden");

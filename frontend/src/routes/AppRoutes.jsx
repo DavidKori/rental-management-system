@@ -21,6 +21,8 @@ import PaymentHistory from "../pages/tenant/PaymentHistory.jsx";
 import TenantMaintenance from "../pages/tenant/TenantMaintenance.jsx";
 import TenantProfile from "../pages/tenant/TenantProfile.jsx";
 import AcceptInvitePage from "../pages/AcceptInvitePage.jsx";
+import Notifications from "../pages/Notifications.jsx";
+import AvailableUnits from "../pages/tenant/AvailableUnits.jsx";
 
 export default function AppRoutes() {
   return (
@@ -37,6 +39,8 @@ export default function AppRoutes() {
           <Route path="/landlord/tenants" element={<Tenants />} />
           <Route path="/landlord/leases" element={<Leases />} />
           <Route path="/landlord/payments" element={<RentPayments />} />
+          <Route path="/landlord/notifications" element={<Notifications />} />
+
           <Route
             path="/landlord/maintenance"
             element={<MaintenanceRequests />}
@@ -52,6 +56,8 @@ export default function AppRoutes() {
         <Route path="/tenant/payment-history" element={<PaymentHistory />} />
         <Route path="/tenant/maintenance" element={<TenantMaintenance />} />
         <Route path="/tenant/profile" element={<TenantProfile />} />
+        <Route path="/tenant/notifications" element={<Notifications />} />
+        <Route path="/tenant/available-units" element={<AvailableUnits />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
